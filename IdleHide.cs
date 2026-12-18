@@ -1,6 +1,6 @@
-// IdleHide - hides desktop icons and the taskbar after a "true" idle period.
+// IdleHide - after a "true" idle period, hides any of: desktop icons, taskbar, open windows.
 // True idle = no keyboard/mouse input AND no audio playing AND no app using the
-// mic/webcam (e.g. Discord call) AND no fullscreen app in the foreground.
+// mic/webcam (e.g. Discord call) AND no fullscreen app on any monitor.
 // Also fades the Windows 11 taskbar's background and icons (two separate sliders), using
 // IdleHideTap.<version>.dll, which is loaded into explorer.exe. Source and notes: src-tap\.
 // "Liquid glass" for the taskbar is drawn by IdleHideGlass.exe (src-glass\), which this program
@@ -44,7 +44,7 @@ namespace IdleHide
             {
                 if (!created)
                 {
-                    // Already running: open its taskbar window. This is also the way back in
+                    // Already running: open its settings window. This is also the way back in
                     // when the icons (including our own tray icon) are fully invisible.
                     try { using (var ev = EventWaitHandle.OpenExisting(TrayApp.ShowEventName)) ev.Set(); } catch { }
                     return;
@@ -61,6 +61,8 @@ namespace IdleHide
     {
         public bool Enabled = true;
         public int TimeoutMinutes = 5;
+        public bool HideIcons = true, HideTaskbar = true, HideWindows = false;
+        public bool RestoreWindows = true; // bring minimized windows back on wake
         public int TaskbarBackground = 0; // transparency %, 0 = normal, 100 = invisible
         public int TaskbarIcons = 0;
         public bool GlassOn = false;
@@ -84,6 +86,10 @@ namespace IdleHide
                     int n;
                     if (k == "enabled") s.Enabled = v == "1" || v.ToLowerInvariant() == "true";
                     else if (k == "timeoutminutes" && int.TryParse(v, out n) && n >= 1 && n <= 1440) s.TimeoutMinutes = n;
+                    else if (k == "hideicons") s.HideIcons = v == "1";
+                    else if (k == "hidetaskbar") s.HideTaskbar = v == "1";
+                    else if (k == "hidewindows") s.HideWindows = v == "1";
+                    else if (k == "restorewindows") s.RestoreWindows = v == "1";
                     else if (k == "taskbarbackgroundtransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarBackground = n;
                     else if (k == "taskbaricontransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarIcons = n;
                     else if (k == "glass") s.GlassOn = v == "1";
@@ -106,6 +112,10 @@ namespace IdleHide
                 var lines = new List<string> {
                     "enabled=" + (Enabled ? "1" : "0"),
                     "timeoutminutes=" + TimeoutMinutes,
+                    "hideicons=" + (HideIcons ? "1" : "0"),
+                    "hidetaskbar=" + (HideTaskbar ? "1" : "0"),
+                    "hidewindows=" + (HideWindows ? "1" : "0"),
+                    "restorewindows=" + (RestoreWindows ? "1" : "0"),
                     "taskbarbackgroundtransparency=" + TaskbarBackground,
                     "taskbaricontransparency=" + TaskbarIcons,
                     "glass=" + (GlassOn ? "1" : "0")
@@ -162,7 +172,19 @@ namespace IdleHide
         [DllImport("Windows.UI.Xaml.dll", CharSet = CharSet.Unicode)]
         public static extern int InitializeXamlDiagnosticsEx(string endPointName, uint pid, string xamlDiagnosticsDll, string tapDll, Guid tapClsid, string initData);
 
-        public const int SW_HIDE = 0, SW_SHOWNA = 8;
+        public delegate bool EnumProc(IntPtr hWnd, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr w, IntPtr l);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
+
+        public const int SW_HIDE = 0, SW_SHOWNA = 8, SW_SHOWMINNOACTIVE = 7, SW_RESTORE = 9;
 
         public static uint LastInputTick()
         {
@@ -310,7 +332,7 @@ namespace IdleHide
             return IntPtr.Zero;
         }
 
-        static List<IntPtr> Targets()
+        static List<IntPtr> Taskbars()
         {
             var list = new List<IntPtr>();
             var tray = Native.FindWindow("Shell_TrayWnd", null);
@@ -318,18 +340,20 @@ namespace IdleHide
             IntPtr w = IntPtr.Zero;
             while ((w = Native.FindWindowEx(IntPtr.Zero, w, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
                 list.Add(w); // taskbars on other monitors
-            var icons = FindDesktopIcons();
-            if (icons != IntPtr.Zero) list.Add(icons);
             return list;
         }
 
-        public static bool IsHidden { get { return hidden.Count > 0; } }
+        public static bool IsHidden { get; private set; }
 
-        public static void Hide()
+        public static void Hide(Settings s)
         {
-            foreach (var h in Targets())
+            IsHidden = true;
+            if (s.HideWindows) AppWindows.Minimize();
+            var targets = s.HideTaskbar ? Taskbars() : new List<IntPtr>();
+            if (s.HideIcons) targets.Add(FindDesktopIcons());
+            foreach (var h in targets)
             {
-                if (Native.IsWindowVisible(h))
+                if (h != IntPtr.Zero && Native.IsWindowVisible(h))
                 {
                     Native.ShowWindow(h, Native.SW_HIDE);
                     hidden.Add(h);
@@ -337,10 +361,106 @@ namespace IdleHide
             }
         }
 
-        public static void Show()
+        public static void Show(bool restoreWindows)
         {
             foreach (var h in hidden) Native.ShowWindow(h, Native.SW_SHOWNA);
             hidden.Clear();
+            AppWindows.Restore(restoreWindows);
+            IsHidden = false;
+        }
+    }
+
+    // ---------------------------------------------------------------- app windows
+    static class AppWindows
+    {
+        const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+        const int WS_CAPTION = 0xC00000, WS_THICKFRAME = 0x40000;
+        const int WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
+
+        static readonly List<IntPtr> minimized = new List<IntPtr>(); // front to back
+        static IntPtr foreground;
+
+        // The windows a person would call open, front to back: what has a taskbar button and isn't
+        // minimized. Leaves out overlays, the shell, and windows on other virtual desktops.
+        static List<IntPtr> Open()
+        {
+            var list = new List<IntPtr>();
+            Native.EnumWindows((h, l) =>
+            {
+                if (!Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
+                if (Native.GetWindow(h, 4 /* GW_OWNER */) != IntPtr.Zero) return true; // goes along with its owner
+                int ex = Native.GetWindowLong(h, GWL_EXSTYLE), cloaked;
+                if ((ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0) return true;
+                if ((ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0) return true;
+                if (Native.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, out cloaked, 4) == 0 && cloaked != 0) return true;
+                Native.RECT r;
+                if (!Native.GetWindowRect(h, out r) || r.Right <= r.Left || r.Bottom <= r.Top) return true;
+                if (!IsShell(h)) list.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        static bool IsShell(IntPtr h)
+        {
+            var cls = Native.ClassOf(h);
+            return h == Native.GetShellWindow() || cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
+        }
+
+        static bool FillsMonitor(IntPtr h)
+        {
+            Native.RECT r;
+            if (!Native.GetWindowRect(h, out r)) return false;
+            var screen = Screen.FromHandle(h).Bounds;
+            return r.Left <= screen.Left && r.Top <= screen.Top && r.Right >= screen.Right && r.Bottom >= screen.Bottom;
+        }
+
+        // True if an app is fullscreen on any monitor, whether or not it is the active one.
+        public static bool AnyFullscreen()
+        {
+            var fg = Native.GetForegroundWindow();
+            if (fg != IntPtr.Zero && !IsShell(fg) && FillsMonitor(fg)) return true;
+            foreach (var h in Open())
+            {
+                // Where no taskbar takes up space, an ordinary maximized window fills the monitor too.
+                var screen = Screen.FromHandle(h);
+                if (screen.WorkingArea == screen.Bounds && Native.IsZoomed(h) && (Native.GetWindowLong(h, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)) != 0) continue;
+                if (FillsMonitor(h)) return true;
+            }
+            return false;
+        }
+
+        public static void Minimize()
+        {
+            foreground = Native.GetForegroundWindow();
+            minimized.Clear();
+            minimized.AddRange(Open());
+            foreach (var h in minimized) Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+        }
+
+        // Puts back what Minimize took away, except windows that were closed or opened since.
+        public static void Restore(bool bringBack)
+        {
+            var restored = new List<IntPtr>();
+            if (bringBack)
+                foreach (var h in minimized) if (Native.IsIconic(h)) restored.Add(h);
+            minimized.Clear();
+            if (restored.Count == 0) return;
+            for (int i = restored.Count - 1; i >= 0; i--) Native.ShowWindowAsync(restored[i], Native.SW_RESTORE); // back to front
+
+            // Apps restore at their own pace, so put the order right once they have had a moment.
+            var active = foreground;
+            int left = 3;
+            var settle = new System.Windows.Forms.Timer { Interval = 150 };
+            settle.Tick += (s, e) =>
+            {
+                const uint KeepPlaceAndFocus = 0x4000 /* async */ | 0x10 | 0x2 | 0x1;
+                if (left == 3 && restored.Contains(active)) Native.SetForegroundWindow(active);
+                for (int i = 1; i < restored.Count; i++)
+                    Native.SetWindowPos(restored[i], restored[i - 1], 0, 0, 0, 0, KeepPlaceAndFocus);
+                if (--left == 0) settle.Dispose();
+            };
+            settle.Start();
         }
     }
 
@@ -764,55 +884,296 @@ namespace IdleHide
             g.DrawLine(Pens.Black, 1, y + 1, 10, y + 1);
             g.DrawLine(Pens.Black, 1, y + 1, 1, y + 10);
             if (Checked)
-                for (int i = 0; i < 7; i++) g.FillRectangle(Brushes.Black, 3 + i, y + (i < 3 ? 5 + i : 9 - i), 1, 3);
+                for (int i = 0; i < 7; i++) g.FillRectangle(Enabled ? Brushes.Black : Brushes.Gray, 3 + i, y + (i < 3 ? 5 + i : 9 - i), 1, 3);
             var text = new Rectangle(18, 0, Width - 18, Height);
-            Retro.Text(g, Text, Retro.Bold, text, Color.Black, Retro.Middle);
+            Retro.Text(g, Text, Retro.Bold, text, Enabled ? Color.Black : Retro.Shadow, Retro.Middle);
             if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(16, 1, Width - 17, Height - 2), Color.Black, Retro.Face);
         }
     }
 
-    class TaskbarForm : Form
+    // A number box with up and down arrows.
+    class RetroSpinner : Control
     {
+        readonly TextBox box = new TextBox { BorderStyle = BorderStyle.None };
+        readonly System.Windows.Forms.Timer repeat = new System.Windows.Forms.Timer();
+        readonly int min, max;
+        int value, held;
+        public event EventHandler ValueChanged;
+
+        public RetroSpinner(string name, int value, int min, int max)
+        {
+            this.min = min; this.max = max; this.value = value;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.White;
+            TabStop = false; // the box inside takes the focus
+            box.AccessibleName = name;
+            box.Text = value.ToString();
+            box.MaxLength = 4;
+            box.HandleCreated += (s, e) => Native.SendMessage(box.Handle, 0x30 /* WM_SETFONT */, Retro.Bold, (IntPtr)1);
+            box.TextChanged += (s, e) =>
+            {
+                int v;
+                if (int.TryParse(box.Text, out v) && v >= min && v <= max) Change(v);
+            };
+            box.Leave += (s, e) => box.Text = this.value.ToString();
+            box.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode != Keys.Up && e.KeyCode != Keys.Down) return;
+                Value += e.KeyCode == Keys.Up ? 1 : -1;
+                e.Handled = true;
+            };
+            box.MouseWheel += (s, e) => Value += Math.Sign(e.Delta);
+            Controls.Add(box);
+            repeat.Tick += (s, e) => { repeat.Interval = 60; Value += held; };
+            Disposed += (s, e) => repeat.Dispose();
+        }
+
+        public int Value
+        {
+            get { return value; }
+            set
+            {
+                int v = Math.Max(min, Math.Min(max, value));
+                if (box.Text != v.ToString()) box.Text = v.ToString(); // calls Change
+                Change(v);
+            }
+        }
+
+        void Change(int v)
+        {
+            if (v == value) return;
+            value = v;
+            if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+        }
+
+        Rectangle Arrows { get { return new Rectangle(Width - 17, 2, 15, Height - 4); } }
+
+        protected override void OnLayout(LayoutEventArgs e) { box.SetBounds(5, 5, Width - 25, Height - 8); base.OnLayout(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            box.Focus();
+            if (!Arrows.Contains(e.Location)) return;
+            held = e.Y < Height / 2 ? 1 : -1;
+            Value += held;
+            repeat.Interval = 350;
+            repeat.Start();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) { repeat.Stop(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Color.White);
+            Retro.Sunken(g, ClientRectangle);
+            var b = Arrows;
+            using (var face = new SolidBrush(Retro.Face)) g.FillRectangle(face, b);
+            g.DrawRectangle(Pens.Black, b.X, b.Y, b.Width - 1, b.Height - 1);
+            int mid = b.Y + b.Height / 2, cx = b.X + 7;
+            g.DrawLine(Pens.Black, b.X + 1, mid, b.Right - 2, mid);
+            for (int i = 0; i < 4; i++)
+            {
+                g.FillRectangle(Brushes.Black, cx - i, mid - 6 + i, 2 * i + 1, 1);
+                g.FillRectangle(Brushes.Black, cx - i, mid + 6 - i, 2 * i + 1, 1);
+            }
+        }
+    }
+
+    // One tab's contents: controls, plus frames and text that are only drawn.
+    class RetroPage : Panel
+    {
+        public readonly string Title;
+        readonly List<KeyValuePair<Rectangle, string>> frames = new List<KeyValuePair<Rectangle, string>>();
+        readonly List<KeyValuePair<Rectangle, string>> labels = new List<KeyValuePair<Rectangle, string>>();
+        string note = "";
+        Rectangle noteArea;
+
+        public RetroPage(string title)
+        {
+            Title = title;
+            BackColor = Retro.Face;
+            DoubleBuffered = true;
+        }
+
+        public void Frame(string text, int x, int y, int w, int h) { frames.Add(new KeyValuePair<Rectangle, string>(new Rectangle(x, y, w, h), text)); }
+        public void Label(string text, int x, int y, int w, int h) { labels.Add(new KeyValuePair<Rectangle, string>(new Rectangle(x, y, w, h), text)); }
+
+        // Smaller text that can change, such as a hint or a problem.
+        public void SetNoteArea(int x, int y, int w, int h) { noteArea = new Rectangle(x, y, w, h); }
+        public void SetNote(string text)
+        {
+            if (text == note) return;
+            note = text;
+            Invalidate(noteArea);
+        }
+
+        public T Put<T>(T control, int x, int y, int w, int h) where T : Control
+        {
+            control.SetBounds(x, y, w, h);
+            Controls.Add(control);
+            return control;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int r = Width - 1, b = Height - 1;
+            g.DrawLine(Pens.White, 0, 0, 0, b);
+            g.DrawLine(Pens.Black, r, 0, r, b); g.DrawLine(Pens.Black, 0, b, r, b);
+            g.DrawLine(Pens.Gray, r - 1, 0, r - 1, b - 1); g.DrawLine(Pens.Gray, 1, b - 1, r - 1, b - 1);
+            foreach (var f in frames) Retro.Frame(g, f.Key, f.Value);
+            foreach (var l in labels) Retro.Text(g, l.Value, Retro.Bold, l.Key, Color.Black, Retro.Middle);
+            Retro.Text(g, note, Retro.Plain, noteArea, Color.Black, Retro.Wrap);
+        }
+    }
+
+    // The row of tabs; shows the chosen page under it.
+    class RetroTabs : Control
+    {
+        const int TabWidth = 78;
+        readonly RetroPage[] pages;
+        int selected;
+
+        public RetroTabs(RetroPage[] pages)
+        {
+            this.pages = pages;
+            SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            TabStop = true;
+            Text = AccessibleName = "Pages";
+            AccessibleRole = AccessibleRole.PageTabList;
+            Choose(0);
+        }
+
+        void Choose(int i)
+        {
+            selected = Math.Max(0, Math.Min(pages.Length - 1, i));
+            pages[selected].Visible = true;
+            for (int k = 0; k < pages.Length; k++) if (k != selected) pages[k].Visible = false;
+            Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            int i = (e.X - 2) / TabWidth;
+            if (i >= 0 && i < pages.Length) Choose(i);
+        }
+
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left) Choose(selected - 1);
+            if (e.KeyCode == Keys.Right) Choose(selected + 1);
+            base.OnKeyDown(e);
+        }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Retro.Face);
+            int bottom = Height - 1;
+            g.DrawLine(Pens.White, 0, bottom, Width - 2, bottom);
+            for (int i = 0; i < pages.Length; i++) if (i != selected) DrawTab(g, i, bottom);
+            DrawTab(g, selected, bottom);
+        }
+
+        void DrawTab(Graphics g, int i, int bottom)
+        {
+            bool on = i == selected;
+            // The chosen tab is a little larger and open at the bottom.
+            int x = 2 + i * TabWidth - (on ? 2 : 0), y = on ? 0 : 2, r = x + TabWidth - 1 + (on ? 4 : 0), b = on ? bottom : bottom - 1;
+            using (var face = new SolidBrush(Retro.Face)) g.FillRectangle(face, x, y, r - x + 1, b - y + 1);
+            g.DrawLine(Pens.White, x, y + 2, x, b);
+            g.FillRectangle(Brushes.White, x + 1, y + 1, 1, 1);
+            g.DrawLine(Pens.White, x + 2, y, r - 2, y);
+            g.FillRectangle(Brushes.Black, r - 1, y + 1, 1, 1);
+            g.DrawLine(Pens.Black, r, y + 2, r, b);
+            g.DrawLine(Pens.Gray, r - 1, y + 2, r - 1, b);
+            var text = new Rectangle(x, y + 1, r - x, bottom - y - 1);
+            Retro.Text(g, pages[i].Title, Retro.Bold, text, Color.Black, Retro.Middle | Retro.Center);
+            if (on && Focused) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(text, -5, -3), Color.Black, Retro.Face);
+        }
+    }
+
+    class SettingsForm : Form
+    {
+        const string Title = "IdleHide";
+
+        readonly TrayApp app;
         readonly Settings settings;
+        readonly RetroPage idlePage = new RetroPage("Idle"), taskbarPage = new RetroPage("Taskbar"), glassPage = new RetroPage("Glass");
+        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideWindows, restoreWindows, startup;
+        readonly RetroSpinner minutes;
         readonly RetroSlider background, icons;
         readonly RetroCheck glass, shine, ripple;
         readonly RetroSlider[] glassSliders = new RetroSlider[GlassLook.Count]; // gaps where the option is no slider
-        readonly RetroButton tintColor;
-        bool loading;
+        bool loading = true;
         readonly Bitmap moon = MoonIcon.Render(16, true);
-        readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 500 };
-        static readonly Rectangle StatusArea = new Rectangle(14, 466, 352, 28);
+        readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 250 };
+        static readonly Rectangle StatusBox = new Rectangle(9, 380, 276, 25);
         string status = "";
 
-        public TaskbarForm(Settings s)
+        public SettingsForm(TrayApp app, Settings s)
         {
+            this.app = app;
             settings = s;
-            Text = "IdleHide - Taskbar transparency";
+            Text = Title;
             FormBorderStyle = FormBorderStyle.None;   // we draw our own frame and title bar
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(380, 536);
+            ClientSize = new Size(380, 414);
             BackColor = Retro.Face;
             DoubleBuffered = true;
             TopMost = true;
             Icon = MoonIcon.MakeIcon(32, true);
 
-            background = new RetroSlider("Background", settings.TaskbarBackground) { Bounds = new Rectangle(24, 56, 332, 24) };
-            icons = new RetroSlider("Icons, tray and clock", settings.TaskbarIcons) { Bounds = new Rectangle(24, 128, 332, 24) };
-            var reset = new RetroButton("Reset", false) { Bounds = new Rectangle(204, 500, 76, 25) };
-            var close = new RetroButton("Close", false) { Bounds = new Rectangle(290, 500, 76, 25) };
-            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(359, 5, 16, 14) };
-            reset.Click += (o, e) => { glass.Checked = false; background.Value = 0; icons.Value = 0; };
+            // ---- Idle
+            var p = idlePage;
+            p.Frame("When to hide", 12, 16, 338, 48);
+            enabled = p.Put(new RetroCheck("Hide after", s.Enabled), 24, 31, 88, 18);
+            minutes = p.Put(new RetroSpinner("Minutes", s.TimeoutMinutes, 1, 1440), 116, 28, 58, 23);
+            p.Label("minutes without input", 182, 31, 160, 18);
+            p.Frame("What to hide", 12, 80, 338, 112);
+            hideIcons = p.Put(new RetroCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
+            hideTaskbar = p.Put(new RetroCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
+            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 138, 300, 18);
+            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 160, 280, 18);
+            p.Frame("Never hides while", 12, 208, 338, 64);
+            p.Label("sound is playing, the mic or camera is in use,", 24, 219, 320, 16);
+            p.Label("or an app is fullscreen on any monitor", 24, 239, 320, 16);
+            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 291, 160, 18);
+            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 288, 88, 25);
+            hideNow.Click += (o, e) => app.HideSoon();
 
-            glass = new RetroCheck("Use glass", settings.GlassOn) { Bounds = new Rectangle(24, 194, 90, 18) };
-            shine = new RetroCheck("Shine", settings.Glass[GlassLook.Shine] != 0) { Bounds = new Rectangle(134, 194, 66, 18) };
-            ripple = new RetroCheck("Ripple with mouse", settings.Glass[GlassLook.Ripple] != 0) { Bounds = new Rectangle(218, 194, 138, 18) };
+            // ---- Taskbar
+            p = taskbarPage;
+            p.Frame("Background transparency", 12, 16, 338, 58);
+            background = p.Put(new RetroSlider("Background", s.TaskbarBackground), 24, 36, 314, 24);
+            p.Frame("Icons, tray and clock transparency", 12, 90, 338, 58);
+            icons = p.Put(new RetroSlider("Icons, tray and clock", s.TaskbarIcons), 24, 110, 314, 24);
+            p.SetNoteArea(14, 162, 334, 60);
+            var reset = p.Put(new RetroButton("Normal taskbar", false), 230, 288, 120, 25);
+            reset.Click += (o, e) =>
+            {
+                loading = true;
+                glass.Checked = false; background.Value = 0; icons.Value = 0;
+                loading = false;
+                Apply();
+            };
+
+            // ---- Glass
+            p = glassPage;
+            p.Frame("Liquid glass background", 12, 16, 338, 264);
+            glass = p.Put(new RetroCheck("Use glass", s.GlassOn), 24, 28, 86, 18);
+            shine = p.Put(new RetroCheck("Shine", s.Glass[GlassLook.Shine] != 0), 124, 28, 66, 18);
+            ripple = p.Put(new RetroCheck("Ripple with mouse", s.Glass[GlassLook.Ripple] != 0), 204, 28, 138, 18);
             for (int i = 0; i < GlassLook.Presets.Length; i++)
             {
                 var preset = GlassLook.Presets[i];
-                var button = new RetroButton(preset.Name, false) { Bounds = new Rectangle(24 + i * 56, 220, 52, 23) };
-                button.Click += (o, e) => UsePreset(preset);
-                Controls.Add(button);
+                p.Put(new RetroButton(preset.Name, false), 21 + i * 54, 53, 51, 23).Click += (o, e) => UsePreset(preset);
             }
             AddGlassSlider(GlassLook.BevelDepth, "Edge bend", 0);
             AddGlassSlider(GlassLook.BevelWidth, "Edge width", 1);
@@ -823,25 +1184,33 @@ namespace IdleHide
             AddGlassSlider(GlassLook.Rounding, "Round corners", 6);
             AddGlassSlider(GlassLook.Gap, "Gap around", 7);
             glassSliders[GlassLook.Tint].Width -= 62;
-            tintColor = new RetroButton("Colour", false) { Bounds = new Rectangle(300, glassSliders[GlassLook.Tint].Top - 1, 56, 20) };
-            tintColor.Click += (o, e) => PickTint();
-            glass.CheckedChanged += (o, e) => Apply();
-            shine.CheckedChanged += (o, e) => Apply();
-            ripple.CheckedChanged += (o, e) => Apply();
-            Controls.AddRange(new Control[] { glass, shine, ripple, tintColor });
-            background.Enabled = !settings.GlassOn;
+            p.Put(new RetroButton("Colour", false), 284, glassSliders[GlassLook.Tint].Top - 1, 56, 20).Click += (o, e) => PickTint();
+            p.SetNoteArea(14, 288, 334, 28);
+
+            // ---- around the pages
+            var pages = new[] { idlePage, taskbarPage, glassPage };
+            Controls.Add(new RetroTabs(pages) { Bounds = new Rectangle(9, 28, 362, 22) });
+            foreach (var page in pages) { page.Bounds = new Rectangle(9, 50, 362, 322); Controls.Add(page); }
+            var close = new RetroButton("Close", false) { Bounds = new Rectangle(295, 380, 76, 25) };
+            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(359, 5, 16, 14) };
             close.Click += (o, e) => Close();
             closeBox.Click += (o, e) => Close();
-            Controls.AddRange(new Control[] { background, icons, reset, close, closeBox });
+            Controls.AddRange(new Control[] { close, closeBox });
             CancelButton = close;
 
+            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideWindows, restoreWindows, glass, shine, ripple })
+                check.CheckedChanged += (o, e) => Apply();
+            startup.CheckedChanged += (o, e) => SetStartup();
+            minutes.ValueChanged += (o, e) => Apply();
             background.ValueChanged += (o, e) => Apply();
             icons.ValueChanged += (o, e) => Apply();
+
             Activated += (o, e) => Invalidate();
             Deactivate += (o, e) => Invalidate();
             poll.Tick += (o, e) => ShowStatus();
             poll.Start();
             FormClosed += (o, e) => { poll.Dispose(); moon.Dispose(); };
+            loading = false;
             ShowStatus();
         }
 
@@ -853,12 +1222,8 @@ namespace IdleHide
                 g.FillRectangle(bar, 3, 3, Width - 6, 18);
             g.DrawImage(moon, 5, 4, 16, 16);
             Retro.Text(g, Text, Retro.Bold, new Rectangle(25, 3, 300, 18), Color.White, Retro.Middle);
-            Retro.Frame(g, new Rectangle(12, 36, 356, 58), background.Text);
-            Retro.Frame(g, new Rectangle(12, 108, 356, 58), icons.Text);
-            Retro.Frame(g, new Rectangle(12, 180, 356, 274), "Liquid glass background");
-            foreach (var slider in glassSliders)
-                if (slider != null) Retro.Text(g, slider.Text, Retro.Bold, new Rectangle(24, slider.Top, 94, slider.Height), Color.Black, Retro.Middle);
-            Retro.Text(g, status, Retro.Plain, StatusArea, Color.Black, Retro.Wrap);
+            Retro.Sunken(g, StatusBox);
+            Retro.Text(g, status, Retro.Bold, new Rectangle(StatusBox.X + 6, StatusBox.Y, StatusBox.Width - 8, StatusBox.Height), Color.Black, Retro.Middle);
         }
 
         // Lets the title bar drag the window.
@@ -875,10 +1240,11 @@ namespace IdleHide
 
         void AddGlassSlider(int option, string name, int row)
         {
-            var slider = new RetroSlider(name, settings.Glass[option]) { Bounds = new Rectangle(120, 252 + row * 24, 236, 18), Zero = "Off", Full = "100%" };
+            int y = 84 + row * 24;
+            glassPage.Label(name, 24, y, 92, 18);
+            var slider = new RetroSlider(name, settings.Glass[option]) { Zero = "Off", Full = "100%" };
             slider.ValueChanged += (o, e) => Apply();
-            glassSliders[option] = slider;
-            Controls.Add(slider);
+            glassSliders[option] = glassPage.Put(slider, 118, y, 222, 18);
         }
 
         // Also turns the glass on.
@@ -904,9 +1270,25 @@ namespace IdleHide
             }
         }
 
+        void SetStartup()
+        {
+            if (loading) return;
+            try { Startup.Set(startup.Checked); }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Couldn't change the startup setting:\n" + ex.Message, Title);
+                loading = true; startup.Checked = Startup.IsEnabled(); loading = false;
+            }
+        }
+
         void Apply()
         {
             if (loading) return;
+            settings.TimeoutMinutes = minutes.Value;
+            settings.HideIcons = hideIcons.Checked;
+            settings.HideTaskbar = hideTaskbar.Checked;
+            settings.HideWindows = hideWindows.Checked;
+            settings.RestoreWindows = restoreWindows.Checked;
             settings.TaskbarBackground = background.Value;
             settings.TaskbarIcons = icons.Value;
             settings.GlassOn = glass.Checked;
@@ -914,21 +1296,32 @@ namespace IdleHide
                 if (glassSliders[i] != null) settings.Glass[i] = glassSliders[i].Value;
             settings.Glass[GlassLook.Shine] = shine.Checked ? 1 : 0;
             settings.Glass[GlassLook.Ripple] = ripple.Checked ? 1 : 0;
-            background.Enabled = !settings.GlassOn;
-            settings.Save();
+            if (settings.Enabled != enabled.Checked) app.SetEnabled(enabled.Checked); // saves too
+            else settings.Save();
             TrayApp.ApplyTaskbar(settings);
             ShowStatus();
         }
 
         void ShowStatus()
         {
-            string text = TaskbarLook.Status ?? "";
-            if (text == "") text = GlassLook.Status ?? "";
-            if (text == "" && icons.Value >= 90)
-                text = "Hidden icons still work. To get back here, press Win+R and run:\n%LocalAppData%\\Programs\\IdleHide\\IdleHide.exe";
+            // The tray menu can change this one as well.
+            if (enabled.Checked != settings.Enabled) { loading = true; enabled.Checked = settings.Enabled; loading = false; }
+            restoreWindows.Enabled = hideWindows.Checked;
+            background.Enabled = !settings.GlassOn;
+
+            string problem = TaskbarLook.Status;
+            if (string.IsNullOrEmpty(problem)) problem = GlassLook.Status ?? "";
+            glassPage.SetNote(problem);
+            if (problem == "" && icons.Value >= 90)
+                problem = "Hidden icons still work. To get back here, press Win+R and run:\n%LocalAppData%\\Programs\\IdleHide\\IdleHide.exe";
+            else if (problem == "" && settings.GlassOn)
+                problem = "The glass takes the place of the background. To use this slider, turn it off on the Glass page.";
+            taskbarPage.SetNote(problem);
+
+            string text = app.Status;
             if (text == status) return;
             status = text;
-            Invalidate(StatusArea);
+            Invalidate(StatusBox);
         }
     }
 
@@ -1030,14 +1423,14 @@ namespace IdleHide
     {
         public const string ShowEventName = "Local\\IdleHide_ShowTaskbarWindow";
         readonly EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
-        TaskbarForm taskbarForm;
+        SettingsForm settingsForm;
 
         readonly Settings settings = Settings.Load();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer slow = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly System.Windows.Forms.Timer fast = new System.Windows.Forms.Timer { Interval = 100 };
 
-        ToolStripMenuItem statusItem, enabledItem, timeoutItem, startupItem;
+        ToolStripMenuItem statusItem, enabledItem;
         Icon iconOn, iconOff;
 
         uint lastActivityTick = Native.GetTickCount(); // last input OR media activity
@@ -1053,33 +1446,21 @@ namespace IdleHide
 
             var menu = new ContextMenuStrip();
             statusItem = new ToolStripMenuItem("Status") { Enabled = false };
-            enabledItem = new ToolStripMenuItem("Enabled", null, (s, e) => SetEnabled(!settings.Enabled));
-            timeoutItem = new ToolStripMenuItem("Idle timeout");
-            foreach (var m in new[] { 1, 2, 3, 5, 10, 15, 20, 30, 60 })
-            {
-                int mins = m;
-                timeoutItem.DropDownItems.Add(new ToolStripMenuItem(mins + (mins == 1 ? " minute" : " minutes"), null, (s, e) => SetTimeout(mins)) { Tag = mins });
-            }
-            timeoutItem.DropDownItems.Add(new ToolStripSeparator());
-            timeoutItem.DropDownItems.Add(new ToolStripMenuItem("Custom...", null, (s, e) => CustomTimeout()));
-            startupItem = new ToolStripMenuItem("Start with Windows", null, (s, e) => ToggleStartup());
-            var hideNow = new ToolStripMenuItem("Hide now (in 3 s)", null, (s, e) => { hideNowAt = Native.GetTickCount() + 3000; });
-
+            enabledItem = new ToolStripMenuItem("Hide when idle", null, (s, e) => SetEnabled(!settings.Enabled));
+            var open = new ToolStripMenuItem("Settings...", null, (s, e) => ShowSettings());
+            open.Font = new Font(open.Font, FontStyle.Bold); // what a double-click does
             menu.Items.Add(statusItem);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(open);
             menu.Items.Add(enabledItem);
-            menu.Items.Add(timeoutItem);
-            menu.Items.Add(startupItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Taskbar transparency...", null, (s, e) => ShowTaskbarForm()));
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(hideNow);
+            menu.Items.Add(new ToolStripMenuItem("Hide now (in 3 s)", null, (s, e) => HideSoon()));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()));
-            menu.Opening += (s, e) => RefreshMenu();
+            menu.Opening += (s, e) => UpdateTooltip();
 
             tray.ContextMenuStrip = menu;
-            tray.DoubleClick += (s, e) => SetEnabled(!settings.Enabled);
+            tray.DoubleClick += (s, e) => ShowSettings();
+            UpdateTooltip();
             tray.Visible = true;
 
             ApplyTaskbar(settings);
@@ -1089,17 +1470,15 @@ namespace IdleHide
             slow.Start();
             fast.Start();
 
-            SystemEvents.SessionEnding += (s, e) => Shell.Show();
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => Shell.Show();
-            Application.ThreadException += (s, e) => Shell.Show();
-
-            RefreshMenu();
+            SystemEvents.SessionEnding += (s, e) => Shell.Show(false);
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => Shell.Show(false);
+            Application.ThreadException += (s, e) => Shell.Show(settings.RestoreWindows);
         }
 
         // Fast loop: restore instantly on any input; fire "Hide now".
         void FastTick(object sender, EventArgs e)
         {
-            if (showEvent.WaitOne(0)) ShowTaskbarForm();
+            if (showEvent.WaitOne(0)) ShowSettings();
             if (Shell.IsHidden)
             {
                 if (Native.LastInputTick() != inputAtHide) Restore();
@@ -1125,7 +1504,7 @@ namespace IdleHide
             uint lastInput = Native.LastInputTick();
             if (unchecked((int)(lastInput - lastActivityTick)) > 0) lastActivityTick = lastInput;
 
-            string blocker = MediaBlocker();
+            string blocker = Blocker();
             lastBlocker = blocker;
             if (blocker != null) lastActivityTick = now;
 
@@ -1134,67 +1513,40 @@ namespace IdleHide
             UpdateTooltip();
         }
 
-        static string MediaBlocker()
+        static string Blocker()
         {
             if (Capture.InUse()) return "mic/camera in use";
             if (Audio.IsPlaying()) return "audio playing";
-            if (FullscreenForeground()) return "fullscreen app";
+            if (AppWindows.AnyFullscreen()) return "fullscreen app";
             return null;
         }
 
-        static bool FullscreenForeground()
-        {
-            var fg = Native.GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Native.GetShellWindow()) return false;
-            var cls = Native.ClassOf(fg);
-            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd") return false;
-            Native.RECT r;
-            if (!Native.GetWindowRect(fg, out r)) return false;
-            var screen = Screen.FromHandle(fg).Bounds;
-            return r.Left <= screen.Left && r.Top <= screen.Top && r.Right >= screen.Right && r.Bottom >= screen.Bottom;
-        }
+        bool NothingToHide { get { return !settings.HideIcons && !settings.HideTaskbar && !settings.HideWindows; } }
+
+        public void HideSoon() { hideNowAt = Native.GetTickCount() + 3000; }
 
         void DoHide()
         {
+            if (NothingToHide) return;
             inputAtHide = Native.LastInputTick();
-            Shell.Hide();
+            Shell.Hide(settings);
             UpdateTooltip();
         }
 
         void Restore()
         {
-            Shell.Show();
+            Shell.Show(settings.RestoreWindows);
             lastActivityTick = Native.GetTickCount();
             UpdateTooltip();
         }
 
-        void SetEnabled(bool on)
+        public void SetEnabled(bool on)
         {
             settings.Enabled = on;
             settings.Save();
             if (!on && Shell.IsHidden) Restore();
             lastActivityTick = Native.GetTickCount();
-            RefreshMenu();
-        }
-
-        void SetTimeout(int mins)
-        {
-            settings.TimeoutMinutes = mins;
-            settings.Save();
-            RefreshMenu();
-        }
-
-        void CustomTimeout()
-        {
-            using (var f = new Form { Text = "IdleHide timeout", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(260, 90), TopMost = true })
-            {
-                var lbl = new Label { Text = "Minutes of idle before hiding:", Left = 12, Top = 14, AutoSize = true };
-                var num = new NumericUpDown { Left = 12, Top = 38, Width = 80, Minimum = 1, Maximum = 1440, Value = settings.TimeoutMinutes };
-                var ok = new Button { Text = "OK", Left = 170, Top = 36, Width = 75, DialogResult = DialogResult.OK };
-                f.Controls.AddRange(new Control[] { lbl, num, ok });
-                f.AcceptButton = ok;
-                if (f.ShowDialog() == DialogResult.OK) SetTimeout((int)num.Value);
-            }
+            UpdateTooltip();
         }
 
         // The glass lies under the taskbar, so the taskbar's own background has to go while it shows.
@@ -1204,50 +1556,39 @@ namespace IdleHide
             TaskbarLook.Set(GlassLook.Showing ? 100 : s.TaskbarBackground, s.TaskbarIcons);
         }
 
-        void ShowTaskbarForm()
+        void ShowSettings()
         {
-            if (taskbarForm == null)
+            if (settingsForm == null)
             {
-                taskbarForm = new TaskbarForm(settings);
-                taskbarForm.FormClosed += (s, e) => { taskbarForm = null; };
-                taskbarForm.Show();
+                settingsForm = new SettingsForm(this, settings);
+                settingsForm.FormClosed += (s, e) => { settingsForm = null; };
+                settingsForm.Show();
             }
-            taskbarForm.Activate();
+            if (settingsForm.WindowState == FormWindowState.Minimized) settingsForm.WindowState = FormWindowState.Normal;
+            settingsForm.Activate();
         }
 
-        void ToggleStartup()
+        public string Status
         {
-            try { Startup.Set(!Startup.IsEnabled()); }
-            catch (Exception ex) { MessageBox.Show("Couldn't change startup setting:\n" + ex.Message, "IdleHide"); }
-            RefreshMenu();
-        }
-
-        void RefreshMenu()
-        {
-            enabledItem.Checked = settings.Enabled;
-            startupItem.Checked = Startup.IsEnabled();
-            timeoutItem.Text = "Idle timeout (" + settings.TimeoutMinutes + " min)";
-            foreach (ToolStripItem it in timeoutItem.DropDownItems)
+            get
             {
-                var mi = it as ToolStripMenuItem;
-                if (mi != null && mi.Tag is int) mi.Checked = (int)mi.Tag == settings.TimeoutMinutes;
+                if (Shell.IsHidden) return "Hidden (move mouse to restore)";
+                if (hideNowAt != 0)
+                    return "Hiding in " + Math.Max(1, (unchecked((int)(hideNowAt - Native.GetTickCount())) + 999) / 1000) + "...";
+                if (!settings.Enabled) return "Idle hiding is off";
+                if (NothingToHide) return "Nothing chosen to hide";
+                if (!string.IsNullOrEmpty(lastBlocker)) return "Not idle: " + lastBlocker;
+                uint idle = Native.GetTickCount() - lastActivityTick;
+                long left = Math.Max(0, (long)settings.TimeoutMinutes * 60000 - idle) / 1000;
+                return string.Format("Hiding in {0}:{1:00}", left / 60, left % 60);
             }
-            UpdateTooltip();
         }
 
         void UpdateTooltip()
         {
-            string status;
-            if (!settings.Enabled) status = "Disabled";
-            else if (Shell.IsHidden) status = "Hidden (move mouse to restore)";
-            else if (!string.IsNullOrEmpty(lastBlocker)) status = "Not idle: " + lastBlocker;
-            else
-            {
-                uint idle = Native.GetTickCount() - lastActivityTick;
-                long left = Math.Max(0, (long)settings.TimeoutMinutes * 60000 - idle) / 1000;
-                status = string.Format("Hiding in {0}:{1:00}", left / 60, left % 60);
-            }
+            string status = Status;
             statusItem.Text = status;
+            enabledItem.Checked = settings.Enabled;
             tray.Icon = settings.Enabled ? iconOn : iconOff;
             var tip = "IdleHide - " + status;
             tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
@@ -1256,9 +1597,9 @@ namespace IdleHide
         void ExitApp()
         {
             slow.Stop(); fast.Stop();
+            Shell.Show(settings.RestoreWindows);
             GlassLook.Set(false, settings.Glass);
             TaskbarLook.Reset();
-            Shell.Show();
             tray.Visible = false;
             tray.Dispose();
             ExitThread();

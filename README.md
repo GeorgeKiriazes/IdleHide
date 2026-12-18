@@ -2,7 +2,8 @@
 
 A small Windows 11 tray app that clears your screen when you are really away, and makes the taskbar look the way you want.
 
-- **Hides the desktop icons and the taskbar** when you are idle, and brings them back the moment you touch the mouse or keyboard.
+- **Hides the desktop icons, the taskbar and your open windows** when you are idle, or only the ones you choose, and brings
+  them back the moment you touch the mouse or keyboard.
 - **Fades the taskbar**, with separate sliders for its background and for its icons, from normal to completely invisible.
 - **Liquid glass taskbar** that bends the wallpaper behind it, including live wallpapers.
 
@@ -10,29 +11,35 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 | :---: | :---: |
 | ![Desktop with icons and a glass taskbar](docs/images/desktop-in-use.png) | ![The same desktop with only the wallpaper left](docs/images/desktop-idle.png) |
 
+## Settings
+Double-click the moon in the tray. Changes take effect immediately and are remembered.
+
+![The three pages of the settings window](docs/images/settings.png)
+
+Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
+
 ## Hiding when idle
 IdleHide waits until there has been no mouse or keyboard input for the time you choose (5 minutes by default). It does not count
 you as idle while:
 - sound is playing,
 - an app is using the microphone or camera, such as a call,
-- a fullscreen app is in front.
+- an app is fullscreen on any monitor, even if it is not the one you used last.
 
-Right-click the moon in the tray to change the time, to hide everything now, to start IdleHide with Windows, or to turn hiding off.
-Double-clicking the moon also turns hiding on and off. The icon is grey while it is off.
+Choose what gets hidden on the **Idle** page: desktop icons, taskbar, open windows, or any mix. Open windows are minimized, and
+on your return they go back to how they were: same order, same size, and the same one active. Windows that were already
+minimized stay that way. Untick **Bring them back when I return** to leave them all minimized.
+
+Programs that run as administrator may stay open, because Windows protects them from ordinary apps.
 
 ## Taskbar transparency
-Right-click the moon and choose **Taskbar transparency...**. Changes show immediately and are remembered.
-
-![Settings window](docs/images/window.png)
-
 The background and the icons (with the tray and clock) fade separately:
 
 ![The taskbar at different transparency settings](docs/images/transparency.png)
 
-If you make the icons invisible, the moon is invisible too. To get the window back, start `IdleHide.exe` again.
+If you make the icons invisible, the moon is invisible too. To get the settings back, start `IdleHide.exe` again.
 
 ## Liquid glass
-Tick **Use glass** or click a preset. Default, Alien, Pulse, Frost and Edge come from
+On the **Glass** page, tick **Use glass** or click a preset. Default, Alien, Pulse, Frost and Edge come from
 [liquidGL](https://github.com/naughtyduk/liquidGL); Pill is a clearer, floating bar.
 
 ![The glass presets](docs/images/glass-looks.png)
@@ -60,9 +67,9 @@ You need 64-bit Windows 11 and, to build it, the [Visual Studio Build Tools](htt
 
 1. Put this repository in `%LocalAppData%\Programs\IdleHide`.
 2. Run `src-tap\build.cmd`.
-3. Start `IdleHide.exe`, and tick **Start with Windows** in its menu if you like.
+3. Start `IdleHide.exe`, and tick **Start with Windows** in its settings if you like.
 
-To remove it, untick **Start with Windows**, choose **Exit**, restart Explorer (or sign out and in), and delete the folder and
+To remove it, untick **Start with Windows**, choose **Exit** in the tray menu, restart Explorer (or sign out and in), and delete the folder and
 `%AppData%\IdleHide`.
 
 ## How it works
