@@ -8,7 +8,7 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 
 | In use | Idle |
 | :---: | :---: |
-| ![Desktop with icons and a glass taskbar](docs/images/idle-before.png) | ![The same desktop with only the wallpaper left](docs/images/idle-after.png) |
+| ![Desktop with icons and a glass taskbar](docs/images/desktop-in-use.png) | ![The same desktop with only the wallpaper left](docs/images/desktop-idle.png) |
 
 ## Hiding when idle
 IdleHide waits until there has been no mouse or keyboard input for the time you choose (5 minutes by default). It does not count
@@ -35,7 +35,7 @@ If you make the icons invisible, the moon is invisible too. To get the window ba
 Tick **Use glass** or click a preset. Default, Alien, Pulse, Frost and Edge come from
 [liquidGL](https://github.com/naughtyduk/liquidGL); Pill is a clearer, floating bar.
 
-![The glass presets](docs/images/glass-presets.png)
+![The glass presets](docs/images/glass-looks.png)
 
 | Option | What it does |
 | --- | --- |
