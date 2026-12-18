@@ -14,7 +14,7 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 ## Settings
 Double-click the moon in the tray. Changes take effect immediately and are remembered.
 
-![The three pages of the settings window](docs/images/settings.png)
+![The two pages of the settings window](docs/images/settings-window.png)
 
 Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
 
@@ -32,14 +32,14 @@ minimized stay that way. Untick **Bring them back when I return** to leave them 
 Programs that run as administrator may stay open, because Windows protects them from ordinary apps.
 
 ## Taskbar transparency
-The background and the icons (with the tray and clock) fade separately:
+On the **Taskbar** page, the background and the icons (with the tray and clock) fade separately:
 
 ![The taskbar at different transparency settings](docs/images/transparency.png)
 
 If you make the icons invisible, the moon is invisible too. To get the settings back, start `IdleHide.exe` again.
 
 ## Liquid glass
-On the **Glass** page, tick **Use glass** or click a preset. Default, Alien, Pulse, Frost and Edge come from
+On the **Taskbar** page, choose **Liquid glass** as the background, then pick a preset or set it up yourself. Default, Alien, Pulse, Frost and Edge come from
 [liquidGL](https://github.com/naughtyduk/liquidGL); Pill is a clearer, floating bar.
 
 ![The glass presets](docs/images/glass-looks.png)
