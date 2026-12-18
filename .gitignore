@@ -1,0 +1,10 @@
+# Built by src-tap\build.cmd
+*.exe
+*.dll
+*.obj
+*.lib
+*.exp
+IdleHide.ico
+
+# Local copies of older versions
+backup-*/
