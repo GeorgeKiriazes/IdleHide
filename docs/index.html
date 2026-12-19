@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IdleHide: hide the taskbar and desktop icons when idle on Windows 11</title>
+  <meta name="description" content="Free Windows 11 app that hides your taskbar, desktop icons, open windows and notifications when you are away, and makes the taskbar transparent or liquid glass.">
+  <link rel="canonical" href="https://georgekiriazes.github.io/IdleHide/">
+  <meta name="robots" content="index, follow">
+  <meta name="author" content="George Kiriazes">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="IdleHide">
+  <meta property="og:title" content="IdleHide: hide the taskbar and desktop icons when idle">
+  <meta property="og:description" content="Clears your Windows 11 screen when you are away, and makes the taskbar transparent or liquid glass. Free and open source.">
+  <meta property="og:url" content="https://georgekiriazes.github.io/IdleHide/">
+  <meta property="og:image" content="https://georgekiriazes.github.io/IdleHide/images/desktop.png">
+  <meta property="og:image:alt" content="A Windows 11 desktop with a glass taskbar">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "IdleHide",
+    "description": "Windows 11 tray app that hides the taskbar, desktop icons, open windows and notifications when you are idle, and makes the taskbar transparent or liquid glass.",
+    "url": "https://georgekiriazes.github.io/IdleHide/",
+    "image": "https://georgekiriazes.github.io/IdleHide/images/desktop.png",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Windows 11",
+    "license": "https://opensource.org/licenses/MIT",
+    "isAccessibleForFree": true,
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+    "author": { "@type": "Person", "name": "George Kiriazes", "url": "https://github.com/GeorgeKiriazes" },
+    "downloadUrl": "https://github.com/GeorgeKiriazes/IdleHide/releases/latest"
+  }
+  </script>
+  <link rel="icon" href="favicon.ico">
+  <style>
+    /* The look of the app itself: grey bevelled windows on a teal desktop. */
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 12px; background: #008080; color: #000; font: 16px/1.5 "Microsoft Sans Serif", Tahoma, Arial, sans-serif; }
+    .window { max-width: 860px; margin: 0 auto 24px; padding: 3px; background: #c0c0c0; border: 2px solid; border-color: #fff #000 #000 #fff; }
+    .window > :is(h1, h2) { margin: 0; padding: 4px 8px; background: #000080; color: #fff; font-size: 16px; line-height: 1.3; }
+    .inside { padding: 8px 18px 16px; }
+    img { display: block; max-width: 100%; height: auto; margin: 12px auto; }
+    .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    figure { margin: 0; }
+    figcaption { text-align: center; }
+    a { color: #000080; }
+    .button { display: inline-block; margin: 4px 8px 4px 0; padding: 8px 18px; background: #c0c0c0; color: #000; font-weight: bold; text-decoration: none; border: 2px solid; border-color: #fff #000 #000 #fff; }
+    .button:active { border-color: #000 #fff #fff #000; }
+    a:focus-visible { outline: 1px dotted #000; outline-offset: 2px; }
+    footer { text-align: center; color: #fff; }
+    footer a { color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="window">
+      <h1>IdleHide: hide the taskbar and desktop icons when you are away</h1>
+      <div class="inside">
+        <p>IdleHide is a small, free app for Windows 11. It clears your screen when you are really away, brings everything back the
+        moment you touch the mouse or keyboard, and makes the taskbar look the way you want.</p>
+        <p><a class="button" href="https://github.com/GeorgeKiriazes/IdleHide/releases/latest">Download for Windows 11</a>
+        <a class="button" href="https://github.com/GeorgeKiriazes/IdleHide">Source and help on GitHub</a></p>
+        <div class="pair">
+          <figure><img src="images/desktop.png" width="1280" height="720" alt="Windows 11 desktop with icons and a glass taskbar"><figcaption>In use</figcaption></figure>
+          <figure><img src="images/desktop-hidden.png" width="1280" height="720" alt="The same desktop with the taskbar and icons hidden"><figcaption>Idle</figcaption></figure>
+        </div>
+      </div>
+    </section>
+    <section class="window">
+      <h2>Hides when you are idle</h2>
+      <div class="inside">
+        <p>Choose what goes away: desktop icons, the taskbar, the hidden icon menu, your open windows, or any mix. You set how long
+        to wait. IdleHide does not count you as idle while sound is playing, the microphone or camera is in use, or an app is
+        fullscreen on any monitor.</p>
+        <img src="images/settings.png" width="780" height="475" loading="lazy" alt="IdleHide settings: when to hide, what to hide, notifications, and taskbar transparency">
+      </div>
+    </section>
+    <section class="window">
+      <h2>Notifications your way</h2>
+      <div class="inside">
+        <p>While the screen is hidden, notifications can show as usual, not at all, or as a retro pop-up in the middle of your main
+        monitor.</p>
+        <img src="images/notification-popup.png" width="420" height="105" loading="lazy" alt="A notification in the style of an old Windows dialog">
+      </div>
+    </section>
+    <section class="window">
+      <h2>Transparent taskbar</h2>
+      <div class="inside">
+        <p>Fade the Windows 11 taskbar's background and its icons separately, from normal to completely invisible.</p>
+        <img src="images/taskbar-transparency.png" width="1000" height="336" loading="lazy" alt="The Windows 11 taskbar at different transparency settings">
+      </div>
+    </section>
+    <section class="window">
+      <h2>Liquid glass taskbar</h2>
+      <div class="inside">
+        <p>Turn the taskbar into glass that bends the wallpaper behind it, including live wallpapers. Start from a preset, then
+        change the frost, tint, edges and corners.</p>
+        <img src="images/glass-presets.png" width="1000" height="588" loading="lazy" alt="Liquid glass taskbar presets: Default, Alien, Pulse, Frost, Edge and Pill">
+      </div>
+    </section>
+  </main>
+  <footer>Free and open source, under the <a href="https://github.com/GeorgeKiriazes/IdleHide/blob/main/LICENSE">MIT license</a>. Not connected with Microsoft.</footer>
+</body>
+</html>
