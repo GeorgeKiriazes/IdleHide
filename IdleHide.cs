@@ -8,6 +8,7 @@
 // starts and stops by itself.
 // While things are hidden, IdleHideGuard.exe (src-guard\) watches over this program and brings them back
 // if it can't.
+// Ui.cs is how its windows look: the styles, the colours and the controls.
 // Build: src-tap\build.cmd does everything. The exe is compiled twice, because it renders its own icon
 // (IdleHide.exe --export-icon IdleHide.ico). The installer, setup\Setup.cs, is compiled together with this file.
 
@@ -80,6 +81,10 @@ namespace IdleHide
         public int TaskbarBackground = 0; // transparency %, 0 = normal, 100 = invisible
         public int TaskbarIcons = 0;
         public bool GlassOn = false;
+        // How IdleHide's own windows look; see Ui.
+        public bool ModernStyle = false;
+        public int Mode = Ui.Light;
+        public int WindowColor = Ui.Default, AccentColor = Ui.Default; // else 0xRRGGBB
         public readonly int[] Glass = (int[])GlassLook.Presets[0].Values.Clone(); // see GlassLook
 
         public static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IdleHide"); } }
@@ -110,6 +115,10 @@ namespace IdleHide
                     else if (k == "taskbarbackgroundtransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarBackground = n;
                     else if (k == "taskbaricontransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarIcons = n;
                     else if (k == "glass") s.GlassOn = v == "1";
+                    else if (k == "modernstyle") s.ModernStyle = v == "1";
+                    else if (k == "mode" && int.TryParse(v, out n) && n >= 0 && n <= 2) s.Mode = n;
+                    else if (k == "windowcolor" && int.TryParse(v, out n) && n >= -1 && n <= 0xFFFFFF) s.WindowColor = n;
+                    else if (k == "accentcolor" && int.TryParse(v, out n) && n >= -1 && n <= 0xFFFFFF) s.AccentColor = n;
                     else
                     {
                         int at = Array.IndexOf(GlassLook.Keys, k);
@@ -138,7 +147,11 @@ namespace IdleHide
                     "restorewindows=" + (RestoreWindows ? "1" : "0"),
                     "taskbarbackgroundtransparency=" + TaskbarBackground,
                     "taskbaricontransparency=" + TaskbarIcons,
-                    "glass=" + (GlassOn ? "1" : "0")
+                    "glass=" + (GlassOn ? "1" : "0"),
+                    "modernstyle=" + (ModernStyle ? "1" : "0"),
+                    "mode=" + Mode,
+                    "windowcolor=" + WindowColor,
+                    "accentcolor=" + AccentColor
                 };
                 for (int i = 0; i < Glass.Length; i++) lines.Add(GlassLook.Keys[i] + "=" + Glass[i]);
                 File.WriteAllLines(FilePath, lines);
@@ -1211,7 +1224,7 @@ namespace IdleHide
             int seconds;
             if (!SystemParametersInfo(0x2016 /* SPI_GETMESSAGEDURATION */, 0, out seconds, 0) || seconds < 1) seconds = 5;
             popup = new NotePopup(note, more ? Math.Min(seconds, 3) : seconds);
-            popup.FormClosed += (s, e) => popup = null;
+            popup.FormClosed += (s, e) => { popup = null; TrayApp.Tidy = true; };
             popup.Show();
             CursorCover.Raise();
             // Some apps, such as Discord, play their own sound.
@@ -1362,7 +1375,7 @@ namespace IdleHide
     // One notification in the middle of the main monitor. It never takes the focus.
     class NotePopup : Form
     {
-        const int W = 420, TextLeft = 76, MaxBody = 112;
+        const int W = 420, MaxBody = 112;
         readonly Notifications.Note note;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 100 };
         readonly Rectangle title, body;
@@ -1376,17 +1389,19 @@ namespace IdleHide
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             DoubleBuffered = true;
-            int w = W - TextLeft - 16;
-            title = new Rectangle(TextLeft, 34, w, Math.Min(40, Retro.MeasureWrapped(note.Title, Retro.BigBold, w)));
+            if (note.Icon == null) note.Icon = SystemIcons.Information.ToBitmap();
+            int left = note.Picture != null ? 76 : 14, w = W - left - 16;
+            title = new Rectangle(left, 34, w, Math.Min(40, Ui.MeasureWrapped(note.Title, Ui.NoteTitle, w)));
             int y = title.Height > 0 ? title.Bottom + 5 : title.Top;
-            body = new Rectangle(TextLeft, y, w, Math.Min(MaxBody, Retro.MeasureWrapped(note.Body, Retro.BigPlain, w)));
-            int h = Math.Max(body.Bottom, 34 + NoteArt.Size) + 14;
+            body = new Rectangle(left, y, w, Math.Min(MaxBody, Ui.MeasureWrapped(note.Body, Ui.NoteBody, w)));
+            int h = Math.Max(body.Bottom, note.Picture != null ? 34 + NoteArt.Size : 0) + 14;
             var screen = Screen.PrimaryScreen.Bounds;
             Bounds = new Rectangle(screen.X + (screen.Width - W) / 2, screen.Y + (screen.Height - h) / 2, W, h);
 
-            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(W - 21, 5, 16, 14) };
+            var closeBox = new UiButton("", true);
             closeBox.Click += (s, e) => Close();
             Controls.Add(closeBox);
+            closeBox.Place(W);
             Click += (s, e) => { OpenApp(); Close(); };
             if (note.AppId != null) Cursor = Cursors.Hand;
             closeBox.Cursor = Cursors.Default;
@@ -1402,7 +1417,7 @@ namespace IdleHide
             timer.Start();
             Disposed += (s, e) => {
                 timer.Dispose();
-                if (note.Icon != null) note.Icon.Dispose();
+                note.Icon.Dispose();
                 if (note.Picture != null) note.Picture.Dispose();
             };
         }
@@ -1413,6 +1428,8 @@ namespace IdleHide
             try { System.Diagnostics.Process.Start("shell:AppsFolder\\" + note.AppId); }
             catch { } // not an app that can be started
         }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.Dress(this); }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -1429,560 +1446,37 @@ namespace IdleHide
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            Retro.Raised(g, ClientRectangle, false);
-            using (var bar = new SolidBrush(Retro.Navy)) g.FillRectangle(bar, 3, 3, Width - 6, 18);
-            Retro.Text(g, note.App, Retro.Bold, new Rectangle(note.Icon != null ? 25 : 7, 3, Width - 52, 18), Color.White, Retro.Middle | Retro.Ellipsis);
+            Ui.Window(g, ClientSize, note.Icon, note.App, true);
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            if (note.Icon != null) g.DrawImage(note.Icon, 5, 4, 16, 16);
-            var art = new Rectangle(14, 34, NoteArt.Size, NoteArt.Size);
-            if ((note.Picture ?? note.Icon) != null) g.DrawImage(note.Picture ?? note.Icon, art);
-            else g.DrawIcon(SystemIcons.Information, art);
-            Retro.Text(g, note.Title, Retro.BigBold, title, Color.Black, Retro.Wrap | Retro.Ellipsis);
-            Retro.Text(g, note.Body, Retro.BigPlain, body, Color.Black, Retro.Wrap | Retro.Ellipsis);
+            if (note.Picture != null) g.DrawImage(note.Picture, new Rectangle(14, 34, NoteArt.Size, NoteArt.Size));
+            Ui.Write(g, note.Title, Ui.NoteTitle, title, Ui.Text, Ui.Wrap | Ui.Ellipsis);
+            Ui.Write(g, note.Body, Ui.NoteBody, body, Ui.Text, Ui.Wrap | Ui.Ellipsis);
         }
     }
 
-    // ---------------------------------------------------------------- retro look
-    // The Windows 95 style of Datalink Sync (its Retro.cs): same colours, fonts and bevels.
-    static class Retro
-    {
-        public static readonly Color Face = Color.FromArgb(192, 192, 192), Shadow = Color.FromArgb(128, 128, 128),
-            Teal = Color.FromArgb(0, 128, 128), Navy = Color.FromArgb(0, 0, 128);
-
-        // "MS Sans Serif" is a bitmap font that GDI+ can't draw, so text goes through GDI.
-        public static readonly IntPtr Bold = MakeFont(11, 700), Plain = MakeFont(11, 400),
-            BigBold = MakeFont(16, 700), BigPlain = MakeFont(13, 400); // for notifications
-
-        static IntPtr MakeFont(int size, int weight)
-        {
-            return CreateFont(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 3 /* not smoothed */, 0, "MS Sans Serif");
-        }
-
-        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-        static extern IntPtr CreateFont(int height, int width, int escapement, int orientation, int weight, uint italic,
-            uint underline, uint strike, uint charset, uint outPrecision, uint clip, uint quality, uint pitch, string face);
-        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-        [DllImport("gdi32.dll")] static extern int SetBkMode(IntPtr dc, int mode);
-        [DllImport("gdi32.dll")] static extern int SetTextColor(IntPtr dc, int color);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DrawText(IntPtr dc, string s, int n, ref Native.RECT r, uint format);
-
-        public const uint Left = 0, Center = 1, Middle = 0x24 /* centred on one line */, Wrap = 0x10, Ellipsis = 0x8000 | 0x2000 /* only whole lines */;
-
-        public static void Text(Graphics g, string s, IntPtr font, Rectangle r, Color color, uint format)
-        {
-            IntPtr dc = g.GetHdc();
-            try
-            {
-                IntPtr old = SelectObject(dc, font);
-                SetBkMode(dc, 1);
-                SetTextColor(dc, ColorTranslator.ToWin32(color));
-                var rect = new Native.RECT { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom };
-                DrawText(dc, s, s.Length, ref rect, format | 0x800 /* "&" is just a character */);
-                SelectObject(dc, old);
-            }
-            finally { g.ReleaseHdc(dc); }
-        }
-
-        public static int Measure(string s, IntPtr font)
-        {
-            using (var g = Graphics.FromHwnd(IntPtr.Zero))
-            {
-                IntPtr dc = g.GetHdc(), old = SelectObject(dc, font);
-                var rect = new Native.RECT();
-                DrawText(dc, s, s.Length, ref rect, 0x400 /* only measure */ | 0x20 | 0x800);
-                SelectObject(dc, old);
-                g.ReleaseHdc(dc);
-                return rect.Right;
-            }
-        }
-
-        public static int MeasureWrapped(string s, IntPtr font, int width)
-        {
-            if (s.Length == 0) return 0;
-            using (var g = Graphics.FromHwnd(IntPtr.Zero))
-            {
-                IntPtr dc = g.GetHdc(), old = SelectObject(dc, font);
-                var rect = new Native.RECT { Right = width };
-                DrawText(dc, s, s.Length, ref rect, 0x400 /* only measure */ | Wrap | 0x2000 | 0x800);
-                SelectObject(dc, old);
-                g.ReleaseHdc(dc);
-                return rect.Bottom;
-            }
-        }
-
-        static void Edge(Graphics g, Rectangle r, Pen topLeft, Pen bottomRight)
-        {
-            g.DrawLine(topLeft, r.Left, r.Top, r.Right - 2, r.Top);
-            g.DrawLine(topLeft, r.Left, r.Top, r.Left, r.Bottom - 2);
-            g.DrawLine(bottomRight, r.Right - 1, r.Top, r.Right - 1, r.Bottom - 1);
-            g.DrawLine(bottomRight, r.Left, r.Bottom - 1, r.Right - 1, r.Bottom - 1);
-        }
-
-        public static void Sunken(Graphics g, Rectangle r) { Edge(g, r, Pens.Gray, Pens.White); }
-
-        public static void Raised(Graphics g, Rectangle r, bool down)
-        {
-            using (var face = new SolidBrush(Face)) g.FillRectangle(face, r);
-            if (down) { Edge(g, r, Pens.Black, Pens.White); Edge(g, Rectangle.Inflate(r, -1, -1), Pens.Gray, Pens.Silver); }
-            else { Edge(g, r, Pens.White, Pens.Black); Edge(g, Rectangle.Inflate(r, -1, -1), Pens.Gainsboro, Pens.Gray); }
-        }
-
-        // An etched group box with its title in the top line.
-        public static void Frame(Graphics g, Rectangle r, string title)
-        {
-            g.DrawRectangle(Pens.White, r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
-            g.DrawRectangle(Pens.Gray, r.X, r.Y, r.Width - 2, r.Height - 2);
-            int w;
-            using (var f = new Font("Microsoft Sans Serif", 11, FontStyle.Bold, GraphicsUnit.Pixel))
-                w = TextRenderer.MeasureText(title, f, Size.Empty, TextFormatFlags.NoPadding).Width + 6;
-            using (var face = new SolidBrush(Face)) g.FillRectangle(face, r.X + 7, r.Y, w, 2);
-            Text(g, title, Bold, new Rectangle(r.X + 10, r.Y - 6, w, 14), Color.Black, Left);
-        }
-    }
-
-    class RetroButton : Button
-    {
-        readonly bool closeBox;
-        bool down;
-
-        public RetroButton(string text, bool closeBox)
-        {
-            Text = text;
-            this.closeBox = closeBox;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            if (closeBox) { SetStyle(ControlStyles.Selectable, false); TabStop = false; AccessibleName = "Close"; }
-            MouseDown += (s, e) => { down = e.Button == MouseButtons.Left; Invalidate(); };
-            MouseUp += (s, e) => { down = false; Invalidate(); };
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            Retro.Raised(g, ClientRectangle, down);
-            int push = down ? 1 : 0;
-            if (closeBox)
-            {
-                for (int i = 0; i < 7; i++)
-                {
-                    g.FillRectangle(Brushes.Black, 4 + i + push, 3 + i + push, 2, 1);
-                    g.FillRectangle(Brushes.Black, 10 - i + push, 3 + i + push, 2, 1);
-                }
-                return;
-            }
-            Retro.Text(g, Text, Retro.Bold, new Rectangle(push, push, Width, Height), Color.Black, Retro.Middle | Retro.Center);
-            if (Focused) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -4, -4), Color.Black, Retro.Face);
-        }
-    }
-
-    // A slider drawn as Datalink Sync's teal gauge, with a raised thumb to drag.
-    class RetroSlider : Control
-    {
-        const int Thumb = 11;
-        int value;
-        public string Zero = "Normal", Full = "Invisible"; // shown in place of 0% and 100%
-        public event EventHandler ValueChanged;
-
-        public RetroSlider(string name, int value)
-        {
-            this.value = value;
-            Text = name;
-            AccessibleName = name + " transparency";
-            AccessibleRole = AccessibleRole.Slider;
-            BackColor = Retro.Face;
-            TabStop = true;
-            SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        public int Value
-        {
-            get { return value; }
-            set
-            {
-                int v = Math.Max(0, Math.Min(100, value));
-                if (v == this.value) return;
-                this.value = v;
-                Invalidate();
-                AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
-                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
-            }
-        }
-
-        string Describe() { return value == 0 ? Zero : value == 100 ? Full : value + "%"; }
-
-        int Travel { get { return Width - 2 - Thumb; } }
-
-        void FromMouse(int x) { Value = (int)Math.Round((x - 1 - Thumb / 2) * 100.0 / Travel); }
-
-        protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) FromMouse(e.X); base.OnMouseDown(e); }
-        protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) FromMouse(e.X); base.OnMouseMove(e); }
-        protected override void OnMouseWheel(MouseEventArgs e) { Value += Math.Sign(e.Delta) * 2; base.OnMouseWheel(e); }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-
-        protected override bool IsInputKey(Keys k)
-        {
-            return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            switch (e.KeyCode)
-            {
-                case Keys.Right: case Keys.Up: Value++; break;
-                case Keys.Left: case Keys.Down: Value--; break;
-                case Keys.PageUp: Value += 10; break;
-                case Keys.PageDown: Value -= 10; break;
-                case Keys.Home: Value = 0; break;
-                case Keys.End: Value = 100; break;
-            }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Retro.Face);
-            var inside = Rectangle.Inflate(ClientRectangle, -1, -1);
-            int x = (int)Math.Round(Travel * value / 100.0);
-            Retro.Text(g, Describe(), Retro.Bold, inside, Color.Black, Retro.Middle | Retro.Center);
-            if (x > 0)
-            {
-                // As on the original gauge, the text turns white where the bar covers it.
-                using (var part = new Bitmap(inside.Width, inside.Height))
-                {
-                    using (var p = Graphics.FromImage(part))
-                    {
-                        p.Clear(Retro.Teal);
-                        Retro.Text(p, Describe(), Retro.Bold, new Rectangle(0, 0, inside.Width, inside.Height), Color.White, Retro.Middle | Retro.Center);
-                    }
-                    g.DrawImage(part, new Rectangle(inside.X, inside.Y, x, inside.Height), 0, 0, x, inside.Height, GraphicsUnit.Pixel);
-                }
-            }
-            Retro.Sunken(g, ClientRectangle);
-            var thumb = new Rectangle(inside.X + x, inside.Y, Thumb, inside.Height);
-            Retro.Raised(g, thumb, false);
-            if (Focused) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(thumb, -3, -3), Color.Black, Retro.Face);
-        }
-    }
-
-    class RetroCheck : CheckBox
-    {
-        public RetroCheck(string text, bool on)
-        {
-            Text = text;
-            Checked = on;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Retro.Face);
-            int y = (Height - 13) / 2;
-            g.FillRectangle(Brushes.White, 0, y, 13, 13);
-            Retro.Sunken(g, new Rectangle(0, y, 13, 13));
-            g.DrawLine(Pens.Black, 1, y + 1, 10, y + 1);
-            g.DrawLine(Pens.Black, 1, y + 1, 1, y + 10);
-            if (Checked)
-                for (int i = 0; i < 7; i++) g.FillRectangle(Enabled ? Brushes.Black : Brushes.Gray, 3 + i, y + (i < 3 ? 5 + i : 9 - i), 1, 3);
-            var text = new Rectangle(18, 0, Width - 18, Height);
-            Retro.Text(g, Text, Retro.Bold, text, Enabled ? Color.Black : Retro.Shadow, Retro.Middle);
-            if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(16, 1, Width - 17, Height - 2), Color.Black, Retro.Face);
-        }
-    }
-
-    // A round option button.
-    class RetroOption : RadioButton
-    {
-        static readonly string[] Dots = { // # grey, b black, w white, s silver, o where the dot goes
-            "    ####    ", "  ##bbbb##  ", " #bbwwwwbbw ", " #bwwwwwwsw ", "#bwwwoowwwsw", "#bwwoooowwsw",
-            "#bwwoooowwsw", "#bwwwoowwwsw", " #bwwwwwwsw ", " #sswwwwssw ", "  wwsssswww ", "    wwww    " };
-
-        public RetroOption(string text, bool on)
-        {
-            Text = text;
-            Checked = on;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Retro.Face);
-            int top = (Height - 12) / 2;
-            for (int y = 0; y < 12; y++)
-                for (int x = 0; x < 12; x++)
-                {
-                    char c = Dots[y][x];
-                    if (c == ' ') continue;
-                    var brush = c == '#' ? Brushes.Gray : c == 'b' || (c == 'o' && Checked) ? Brushes.Black : c == 's' ? Brushes.Silver : Brushes.White;
-                    g.FillRectangle(brush, x, top + y, 1, 1);
-                }
-            Retro.Text(g, Text, Retro.Bold, new Rectangle(17, 0, Width - 17, Height), Color.Black, Retro.Middle);
-            if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(15, 1, Width - 16, Height - 2), Color.Black, Retro.Face);
-        }
-    }
-
-    // A small (i) that explains something while the mouse is over it.
-    class RetroInfo : Control
-    {
-        static readonly string[] Circle = {
-            "    #####    ", "  ##     ##  ", " #         # ", " #    i    # ", "#           #", "#    ii     #", "#     i     #",
-            "#     i     #", "#     i     #", " #   iii   # ", " #         # ", "  ##     ##  ", "    #####    " };
-        readonly ToolTip tip = new ToolTip { OwnerDraw = true, InitialDelay = 100, ReshowDelay = 100, AutoPopDelay = 30000, UseAnimation = false, UseFading = false };
-
-        public RetroInfo(string text)
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            TabStop = false;
-            AccessibleName = text;
-            var lines = text.Split('\n');
-            tip.Popup += (s, e) =>
-            {
-                int w = 0;
-                foreach (var line in lines) w = Math.Max(w, Retro.Measure(line, Retro.Plain));
-                e.ToolTipSize = new Size(w + 12, lines.Length * 14 + 8);
-            };
-            tip.Draw += (s, e) =>
-            {
-                e.Graphics.FillRectangle(Brushes.LightYellow, e.Bounds);
-                e.Graphics.DrawRectangle(Pens.Black, 0, 0, e.Bounds.Width - 1, e.Bounds.Height - 1);
-                for (int i = 0; i < lines.Length; i++)
-                    Retro.Text(e.Graphics, lines[i], Retro.Plain, new Rectangle(6, 4 + i * 14, e.Bounds.Width, 14), Color.Black, Retro.Middle);
-            };
-            tip.SetToolTip(this, text);
-            Disposed += (s, e) => tip.Dispose();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.Clear(Retro.Face);
-            using (var navy = new SolidBrush(Retro.Navy))
-                for (int y = 0; y < 13; y++)
-                    for (int x = 0; x < 13; x++)
-                        if (Circle[y][x] != ' ') e.Graphics.FillRectangle(navy, x, y, 1, 1);
-        }
-    }
-
-    // A number box with up and down arrows.
-    class RetroSpinner : Control
-    {
-        readonly TextBox box = new TextBox { BorderStyle = BorderStyle.None };
-        readonly System.Windows.Forms.Timer repeat = new System.Windows.Forms.Timer();
-        readonly int min, max;
-        int value, held;
-        public event EventHandler ValueChanged;
-
-        public RetroSpinner(string name, int value, int min, int max)
-        {
-            this.min = min; this.max = max; this.value = value;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            BackColor = Color.White;
-            TabStop = false; // the box inside takes the focus
-            box.AccessibleName = name;
-            box.Text = value.ToString();
-            box.MaxLength = 4;
-            box.HandleCreated += (s, e) => Native.SendMessage(box.Handle, 0x30 /* WM_SETFONT */, Retro.Bold, (IntPtr)1);
-            box.TextChanged += (s, e) =>
-            {
-                int v;
-                if (int.TryParse(box.Text, out v) && v >= min && v <= max) Change(v);
-            };
-            box.Leave += (s, e) => box.Text = this.value.ToString();
-            box.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode != Keys.Up && e.KeyCode != Keys.Down) return;
-                Value += e.KeyCode == Keys.Up ? 1 : -1;
-                e.Handled = true;
-            };
-            box.MouseWheel += (s, e) => Value += Math.Sign(e.Delta);
-            Controls.Add(box);
-            repeat.Tick += (s, e) => { repeat.Interval = 60; Value += held; };
-            Disposed += (s, e) => repeat.Dispose();
-        }
-
-        public int Value
-        {
-            get { return value; }
-            set
-            {
-                int v = Math.Max(min, Math.Min(max, value));
-                if (box.Text != v.ToString()) box.Text = v.ToString(); // calls Change
-                Change(v);
-            }
-        }
-
-        void Change(int v)
-        {
-            if (v == value) return;
-            value = v;
-            if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
-        }
-
-        Rectangle Arrows { get { return new Rectangle(Width - 17, 2, 15, Height - 4); } }
-
-        protected override void OnLayout(LayoutEventArgs e) { box.SetBounds(5, 5, Width - 25, Height - 8); base.OnLayout(e); }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            box.Focus();
-            if (!Arrows.Contains(e.Location)) return;
-            held = e.Y < Height / 2 ? 1 : -1;
-            Value += held;
-            repeat.Interval = 350;
-            repeat.Start();
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e) { repeat.Stop(); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Color.White);
-            Retro.Sunken(g, ClientRectangle);
-            var b = Arrows;
-            using (var face = new SolidBrush(Retro.Face)) g.FillRectangle(face, b);
-            g.DrawRectangle(Pens.Black, b.X, b.Y, b.Width - 1, b.Height - 1);
-            int mid = b.Y + b.Height / 2, cx = b.X + 7;
-            g.DrawLine(Pens.Black, b.X + 1, mid, b.Right - 2, mid);
-            for (int i = 0; i < 4; i++)
-            {
-                g.FillRectangle(Brushes.Black, cx - i, mid - 6 + i, 2 * i + 1, 1);
-                g.FillRectangle(Brushes.Black, cx - i, mid + 6 - i, 2 * i + 1, 1);
-            }
-        }
-    }
-
-    // One tab's contents, or a part of one: controls, plus frames and text that are only drawn.
-    class RetroPage : Panel
-    {
-        public readonly string Title; // null for a part, which has no border
-        readonly Dictionary<string, Rectangle> frames = new Dictionary<string, Rectangle>();
-        readonly List<KeyValuePair<Rectangle, string>> labels = new List<KeyValuePair<Rectangle, string>>();
-
-        public RetroPage(string title)
-        {
-            Title = title;
-            BackColor = Retro.Face;
-            DoubleBuffered = true;
-        }
-
-        public void Frame(string text, int x, int y, int w, int h) { frames[text] = new Rectangle(x, y, w, h); Invalidate(); }
-        public void Label(string text, int x, int y, int w, int h) { labels.Add(new KeyValuePair<Rectangle, string>(new Rectangle(x, y, w, h), text)); }
-
-        public T Put<T>(T control, int x, int y, int w, int h) where T : Control
-        {
-            control.SetBounds(x, y, w, h);
-            Controls.Add(control);
-            return control;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            if (Title != null)
-            {
-                int r = Width - 1, b = Height - 1;
-                g.DrawLine(Pens.White, 0, 0, 0, b);
-                g.DrawLine(Pens.Black, r, 0, r, b); g.DrawLine(Pens.Black, 0, b, r, b);
-                g.DrawLine(Pens.Gray, r - 1, 0, r - 1, b - 1); g.DrawLine(Pens.Gray, 1, b - 1, r - 1, b - 1);
-            }
-            foreach (var f in frames) Retro.Frame(g, f.Value, f.Key);
-            foreach (var l in labels) Retro.Text(g, l.Value, Retro.Bold, l.Key, Color.Black, Retro.Middle);
-        }
-    }
-
-    // The row of tabs; shows the chosen page under it.
-    class RetroTabs : Control
-    {
-        const int TabWidth = 78;
-        readonly RetroPage[] pages;
-        int selected;
-        public event EventHandler Chosen;
-        public RetroPage Page { get { return pages[selected]; } }
-
-        public RetroTabs(RetroPage[] pages)
-        {
-            this.pages = pages;
-            SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            TabStop = true;
-            Text = AccessibleName = "Pages";
-            AccessibleRole = AccessibleRole.PageTabList;
-            Choose(0);
-        }
-
-        void Choose(int i)
-        {
-            selected = Math.Max(0, Math.Min(pages.Length - 1, i));
-            pages[selected].Visible = true;
-            for (int k = 0; k < pages.Length; k++) if (k != selected) pages[k].Visible = false;
-            Invalidate();
-            if (Chosen != null) Chosen(this, EventArgs.Empty);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            Focus();
-            int i = (e.X - 2) / TabWidth;
-            if (i >= 0 && i < pages.Length) Choose(i);
-        }
-
-        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || base.IsInputKey(k); }
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Left) Choose(selected - 1);
-            if (e.KeyCode == Keys.Right) Choose(selected + 1);
-            base.OnKeyDown(e);
-        }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(Retro.Face);
-            int bottom = Height - 1;
-            g.DrawLine(Pens.White, 0, bottom, Width - 2, bottom);
-            for (int i = 0; i < pages.Length; i++) if (i != selected) DrawTab(g, i, bottom);
-            DrawTab(g, selected, bottom);
-        }
-
-        void DrawTab(Graphics g, int i, int bottom)
-        {
-            bool on = i == selected;
-            // The chosen tab is a little larger and open at the bottom.
-            int x = 2 + i * TabWidth - (on ? 2 : 0), y = on ? 0 : 2, r = x + TabWidth - 1 + (on ? 4 : 0), b = on ? bottom : bottom - 1;
-            using (var face = new SolidBrush(Retro.Face)) g.FillRectangle(face, x, y, r - x + 1, b - y + 1);
-            g.DrawLine(Pens.White, x, y + 2, x, b);
-            g.FillRectangle(Brushes.White, x + 1, y + 1, 1, 1);
-            g.DrawLine(Pens.White, x + 2, y, r - 2, y);
-            g.FillRectangle(Brushes.Black, r - 1, y + 1, 1, 1);
-            g.DrawLine(Pens.Black, r, y + 2, r, b);
-            g.DrawLine(Pens.Gray, r - 1, y + 2, r - 1, b);
-            var text = new Rectangle(x, y + 1, r - x, bottom - y - 1);
-            Retro.Text(g, pages[i].Title, Retro.Bold, text, Color.Black, Retro.Middle | Retro.Center);
-            if (on && Focused) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(text, -5, -3), Color.Black, Retro.Face);
-        }
-    }
-
+    // ---------------------------------------------------------------- settings window
     class SettingsForm : Form
     {
         const string Title = "IdleHide";
 
         readonly TrayApp app;
         readonly Settings settings;
-        readonly RetroPage idlePage = new RetroPage("Idle"), taskbarPage = new RetroPage("Taskbar");
-        readonly RetroPage plainPart = new RetroPage(null), glassPart = new RetroPage(null); // of the taskbar page
-        readonly RetroTabs tabs;
-        readonly RetroButton close;
-        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, startup;
-        readonly RetroSpinner minutes;
-        readonly RetroSlider background, icons;
-        readonly RetroOption plain, glass;
-        readonly RetroOption[] notify = new RetroOption[3]; // by Notifications.Standard, None and Own
-        readonly RetroCheck shine, ripple;
-        readonly RetroSlider[] glassSliders = new RetroSlider[GlassLook.Count]; // gaps where the option is no slider
+        readonly UiPage idlePage = new UiPage("Idle"), taskbarPage = new UiPage("Taskbar"), lookPage = new UiPage("Appearance");
+        readonly UiPage plainPart = new UiPage(null), glassPart = new UiPage(null); // of the taskbar page
+        readonly UiTabs tabs;
+        readonly UiButton close;
+        readonly UiCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, startup;
+        readonly UiSpinner minutes;
+        readonly UiSlider background, icons;
+        readonly UiOption plain, glass;
+        readonly UiOption[] notify = new UiOption[3]; // by Notifications.Standard, None and Own
+        readonly UiCheck shine, ripple;
+        readonly UiOption retro, modern;
+        readonly UiOption[] modes = new UiOption[3]; // by Ui.Light, Dark and MatchWindows
+        readonly UiSwatch[] windowColors, accentColors;    // the default, the presets, and one of your own
+        readonly UiButton closeBox;
+        readonly UiSlider[] glassSliders = new UiSlider[GlassLook.Count]; // gaps where the option is no slider
         bool loading = true;
         readonly Bitmap moon = MoonIcon.Render(16, true);
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 250 };
@@ -1999,53 +1493,53 @@ namespace IdleHide
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(380, 340);
-            BackColor = Retro.Face;
+            BackColor = Ui.Face;
             DoubleBuffered = true;
             Icon = MoonIcon.MakeIcon(32, true);
 
             // ---- Idle
             var p = idlePage;
-            p.Frame("When to hide", 12, 16, 338, 48);
-            enabled = p.Put(new RetroCheck("Hide after", s.Enabled), 24, 31, 88, 18);
-            minutes = p.Put(new RetroSpinner("Minutes", s.TimeoutMinutes, 1, 1440), 116, 28, 58, 23);
+            p.Group("When to hide", 12, 16, 338, 48);
+            enabled = p.Put(new UiCheck("Hide after", s.Enabled), 24, 31, 88, 18);
+            minutes = p.Put(new UiSpinner("Minutes", s.TimeoutMinutes, 1, 1440), 116, 28, 58, 23);
             p.Label("minutes without input", 182, 31, 130, 18);
-            p.Put(new RetroInfo("Never hides while:\n- sound is playing\n- the microphone or camera is in use\n- an app is fullscreen on any monitor"), 318, 33, 13, 13);
-            p.Frame("What to hide", 12, 80, 338, 156);
-            hideIcons = p.Put(new RetroCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
-            hideTaskbar = p.Put(new RetroCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
-            hideOverflow = p.Put(new RetroCheck("Hidden icon menu", s.HideOverflow), 24, 138, 300, 18);
-            hideCursor = p.Put(new RetroCheck("Mouse cursor", s.HideCursor), 24, 160, 300, 18);
-            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 182, 300, 18);
-            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 204, 280, 18);
-            p.Frame("Notifications while hidden", 12, 252, 338, 90);
-            notify[Notifications.Standard] = p.Put(new RetroOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 266, 250, 18);
-            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style", s.Notifications == Notifications.Own), 24, 288, 250, 18);
-            notify[Notifications.None] = p.Put(new RetroOption("No notifications", s.Notifications == Notifications.None), 24, 310, 120, 18);
-            p.Put(new RetroInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 313, 13, 13);
-            p.Put(new RetroButton("Preview", false), 280, 286, 60, 21).Click += (o, e) => Notifications.Preview();
-            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 361, 160, 18);
-            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 358, 88, 25);
+            p.Put(new UiInfo("Never hides while:\n- sound is playing\n- the microphone or camera is in use\n- an app is fullscreen on any monitor"), 318, 33, 13, 13);
+            p.Group("What to hide", 12, 80, 338, 156);
+            hideIcons = p.Put(new UiCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
+            hideTaskbar = p.Put(new UiCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
+            hideOverflow = p.Put(new UiCheck("Hidden icon menu", s.HideOverflow), 24, 138, 300, 18);
+            hideCursor = p.Put(new UiCheck("Mouse cursor", s.HideCursor), 24, 160, 300, 18);
+            hideWindows = p.Put(new UiCheck("Open windows (minimizes them all)", s.HideWindows), 24, 182, 300, 18);
+            restoreWindows = p.Put(new UiCheck("Bring them back when I return", s.RestoreWindows), 44, 204, 280, 18);
+            p.Group("Notifications while hidden", 12, 252, 338, 90);
+            notify[Notifications.Standard] = p.Put(new UiOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 266, 250, 18);
+            notify[Notifications.Own] = p.Put(new UiOption("IdleHide style", s.Notifications == Notifications.Own), 24, 288, 250, 18);
+            notify[Notifications.None] = p.Put(new UiOption("No notifications", s.Notifications == Notifications.None), 24, 310, 120, 18);
+            p.Put(new UiInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 313, 13, 13);
+            p.Put(new UiButton("Preview", false), 280, 286, 60, 21).Click += (o, e) => Notifications.Preview();
+            startup = p.Put(new UiCheck("Start with Windows", Startup.IsEnabled()), 24, 361, 160, 18);
+            var hideNow = p.Put(new UiButton("Hide now", false), 262, 358, 88, 25);
             hideNow.Click += (o, e) => app.HideSoon();
 
             // ---- Taskbar
             p = taskbarPage;
-            p.Frame("Icons, tray and clock", 12, 16, 338, 48);
+            p.Group("Icons, tray and clock", 12, 16, 338, 48);
             p.Label("Transparency", 24, 31, 80, 18);
-            p.Put(new RetroInfo("Invisible icons can still be clicked, but you won't see the IdleHide icon either.\nTo open this window again, press Win+R and run:\n%LocalAppData%\\Programs\\IdleHide\\IdleHide.exe"), 105, 33, 13, 13);
-            icons = p.Put(new RetroSlider("Icons, tray and clock", s.TaskbarIcons), 122, 31, 218, 18);
-            plain = p.Put(new RetroOption("Plain", !s.GlassOn), 24, 94, 64, 18);
-            glass = p.Put(new RetroOption("Liquid glass", s.GlassOn), 122, 94, 110, 18);
+            p.Put(new UiInfo("Invisible icons can still be clicked, but you won't see the IdleHide icon either.\nTo open this window again, press Win+R and run:\n%LocalAppData%\\Programs\\IdleHide\\IdleHide.exe"), 105, 33, 13, 13);
+            icons = p.Put(new UiSlider("Icons, tray and clock", s.TaskbarIcons), 122, 31, 218, 18);
+            plain = p.Put(new UiOption("Plain", !s.GlassOn), 24, 94, 64, 18);
+            glass = p.Put(new UiOption("Liquid glass", s.GlassOn), 122, 94, 110, 18);
             p.Put(plainPart, 14, 116, 330, 24);
             p.Put(glassPart, 14, 116, 330, 248);
 
             plainPart.Label("Transparency", 10, 3, 92, 18);
-            background = plainPart.Put(new RetroSlider("Background", s.TaskbarBackground), 108, 3, 218, 18);
+            background = plainPart.Put(new UiSlider("Background", s.TaskbarBackground), 108, 3, 218, 18);
 
             p = glassPart;
             for (int i = 0; i < GlassLook.Presets.Length; i++)
             {
                 var preset = GlassLook.Presets[i];
-                p.Put(new RetroButton(preset.Name, false), 10 + i * 53, 2, 51, 23).Click += (o, e) => UsePreset(preset);
+                p.Put(new UiButton(preset.Name, false), 10 + i * 53, 2, 51, 23).Click += (o, e) => UsePreset(preset);
             }
             AddGlassSlider(GlassLook.BevelDepth, "Edge bend", 0);
             AddGlassSlider(GlassLook.BevelWidth, "Edge width", 1);
@@ -2056,17 +1550,33 @@ namespace IdleHide
             AddGlassSlider(GlassLook.Rounding, "Round corners", 6);
             AddGlassSlider(GlassLook.Gap, "Gap around", 7);
             glassSliders[GlassLook.Tint].Width -= 62;
-            shine = p.Put(new RetroCheck("Shine", s.Glass[GlassLook.Shine] != 0), 10, 227, 66, 18);
-            ripple = p.Put(new RetroCheck("Ripple with mouse", s.Glass[GlassLook.Ripple] != 0), 108, 227, 138, 18);
-            p.Put(new RetroButton("Colour", false), 270, glassSliders[GlassLook.Tint].Top - 1, 56, 20).Click += (o, e) => PickTint();
+            shine = p.Put(new UiCheck("Shine", s.Glass[GlassLook.Shine] != 0), 10, 227, 66, 18);
+            ripple = p.Put(new UiCheck("Ripple with mouse", s.Glass[GlassLook.Ripple] != 0), 108, 227, 138, 18);
+            p.Put(new UiButton("Colour", false), 270, glassSliders[GlassLook.Tint].Top - 1, 56, 20).Click += (o, e) => PickTint();
+
+            // ---- Appearance. Options only exclude others in the same part.
+            p = lookPage;
+            p.Group("Style", 12, 16, 338, 48);
+            var part = p.Put(new UiPage(null), 14, 28, 330, 24);
+            retro = part.Put(new UiOption("Retro", !s.ModernStyle), 10, 3, 90, 18);
+            modern = part.Put(new UiOption("Modern", s.ModernStyle), 108, 3, 90, 18);
+            p.Group("Mode", 12, 80, 338, 48);
+            part = p.Put(new UiPage(null), 14, 92, 330, 24);
+            modes[Ui.Light] = part.Put(new UiOption("Light", s.Mode == Ui.Light), 10, 3, 90, 18);
+            modes[Ui.Dark] = part.Put(new UiOption("Dark", s.Mode == Ui.Dark), 108, 3, 90, 18);
+            modes[Ui.MatchWindows] = part.Put(new UiOption("Match Windows", s.Mode == Ui.MatchWindows), 206, 3, 120, 18);
+            p.Group("Window colour", 12, 144, 338, 48);
+            windowColors = AddSwatches(156, WindowPresets, s.WindowColor, c => settings.WindowColor = c);
+            p.Group("Accent colour", 12, 208, 338, 48);
+            accentColors = AddSwatches(220, AccentPresets, s.AccentColor, c => settings.AccentColor = c);
 
             // ---- around the pages
-            var pages = new[] { idlePage, taskbarPage };
-            tabs = new RetroTabs(pages) { Bounds = new Rectangle(9, 28, 362, 22) };
+            var pages = new[] { idlePage, taskbarPage, lookPage };
+            tabs = new UiTabs(pages) { Bounds = new Rectangle(9, 28, 362, 22) };
             Controls.Add(tabs);
             Controls.AddRange(pages);
-            close = new RetroButton("Close", false);
-            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(359, 5, 16, 14) };
+            close = new UiButton("Close", false);
+            closeBox = new UiButton("", true);
             close.Click += (o, e) => Close();
             closeBox.Click += (o, e) => Close();
             Controls.AddRange(new Control[] { close, closeBox });
@@ -2080,6 +1590,18 @@ namespace IdleHide
             glass.CheckedChanged += (o, e) => Apply();
             foreach (var option in notify) option.CheckedChanged += (o, e) => { if (((RadioButton)o).Checked) Apply(); };
             startup.CheckedChanged += (o, e) => SetStartup();
+            modern.CheckedChanged += (o, e) => { settings.ModernStyle = modern.Checked; SaveTheme(); };
+            for (int i = 0; i < modes.Length; i++)
+            {
+                int chosen = i;
+                modes[i].Click += (o, e) =>
+                {
+                    if (settings.Mode == chosen && settings.WindowColor == Ui.Default) return;
+                    settings.Mode = chosen;
+                    settings.WindowColor = Ui.Default; // a colour of your own is neither light nor dark
+                    SaveTheme();
+                };
+            }
             minutes.ValueChanged += (o, e) => Apply();
             background.ValueChanged += (o, e) => Apply();
             icons.ValueChanged += (o, e) => Apply();
@@ -2089,23 +1611,93 @@ namespace IdleHide
             Shown += (o, e) => tabs.Focus();
             poll.Tick += (o, e) => ShowStatus();
             poll.Start();
-            FormClosed += (o, e) => { poll.Dispose(); moon.Dispose(); };
+            FormClosed += (o, e) => { poll.Dispose(); moon.Dispose(); Icon.Dispose(); };
+            ShowColors();
             loading = false;
             ShowStatus();
         }
 
+        static readonly int[] WindowPresets = { 0xE8DCC4, 0xC9D8C5, 0xC5D6E6, 0xE8D0D6, 0x1E2A3E, 0x35243F, 0x1F3329 };
+        static readonly string[] WindowNames = { "Sand", "Sage", "Sky", "Rose", "Midnight", "Plum", "Forest" };
+        static readonly int[] AccentPresets = { 0xC0392B, 0xD9730D, 0xE0B000, 0x2E8B57, 0x2F6FDE, 0x7E57C2, 0xD6458B };
+        static readonly string[] AccentNames = { "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink" };
+
+        UiSwatch[] AddSwatches(int y, int[] presets, int current, Action<int> set)
+        {
+            var names = presets == WindowPresets ? WindowNames : AccentNames;
+            var part = lookPage.Put(new UiPage(null), 14, y, 330, 26);
+            var all = new UiSwatch[presets.Length + 2];
+            for (int i = 0; i < all.Length; i++)
+            {
+                var swatch = new UiSwatch(i == 0 ? "Default" : i <= presets.Length ? names[i - 1] : "Your colour", Color.Gray);
+                all[i] = part.Put(swatch, 8 + i * 27, 1, 24, 24);
+                if (i > 0 && i <= presets.Length) swatch.Color = Ui.FromRgb(presets[i - 1]);
+                bool isDefault = i == 0;
+                swatch.CheckedChanged += (o, e) =>
+                {
+                    if (loading || !swatch.Checked) return;
+                    set(isDefault ? Ui.Default : swatch.Color.ToArgb() & 0xFFFFFF);
+                    SaveTheme();
+                };
+            }
+            part.Put(new UiButton("Other", false), 262, 2, 64, 22).Click += (o, e) =>
+            {
+                using (var d = new ColorDialog { FullOpen = true, Color = Array.Find(all, x => x.Checked).Color })
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    set(d.Color.ToArgb() & 0xFFFFFF);
+                    SaveTheme();
+                }
+            };
+            return all;
+        }
+
+        // Makes the swatches follow the settings.
+        void ShowColors()
+        {
+            windowColors[0].Color = Ui.WindowDefault;
+            accentColors[0].Color = Ui.AccentDefault;
+            ShowColor(windowColors, WindowPresets, settings.WindowColor);
+            ShowColor(accentColors, AccentPresets, settings.AccentColor);
+        }
+
+        static void ShowColor(UiSwatch[] all, int[] presets, int color)
+        {
+            int at = color == Ui.Default ? 0 : Array.IndexOf(presets, color) + 1;
+            var own = all[all.Length - 1];
+            if (color != Ui.Default && at == 0) { at = all.Length - 1; own.Color = Ui.FromRgb(color); }
+            own.Visible = at == all.Length - 1;
+            all[at].Checked = true;
+        }
+
+        void SaveTheme()
+        {
+            if (loading) return;
+            settings.Save();
+            Ui.Use(settings);
+            TakeTheme();
+        }
+
+        // After Ui.Use.
+        public void TakeTheme()
+        {
+            loading = true;
+            ShowColors();
+            loading = false;
+            Ui.Refresh(this);
+            Fit();
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.Dress(this); }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            Retro.Raised(g, ClientRectangle, false);
-            using (var bar = new SolidBrush(ActiveForm == this ? Retro.Navy : Retro.Shadow))
-                g.FillRectangle(bar, 3, 3, Width - 6, 18);
-            g.DrawImage(moon, 5, 4, 16, 16);
-            Retro.Text(g, Text, Retro.Bold, new Rectangle(25, 3, 300, 18), Color.White, Retro.Middle);
-            Retro.Sunken(g, statusBox);
+            Ui.Window(g, ClientSize, moon, Text, ActiveForm == this);
+            if (!Ui.Modern) Ui.Sunken(g, statusBox);
             var text = new Rectangle(statusBox.X + 6, statusBox.Y + 1, statusBox.Width - 8, statusBox.Height - 2);
-            if (problem) Retro.Text(g, status, Retro.Plain, text, Color.Black, Retro.Wrap); // up to two lines
-            else Retro.Text(g, status, Retro.Bold, text, Color.Black, Retro.Middle);
+            if (problem) Ui.Write(g, status, Ui.Plain, text, Ui.Text, Ui.Wrap); // up to two lines
+            else Ui.Write(g, status, Ui.Normal, text, Ui.Text, Ui.Middle);
         }
 
         // Shows the options of the chosen background, and makes the window as tall as the page needs.
@@ -2115,12 +1707,13 @@ namespace IdleHide
             SuspendLayout();
             glassPart.Visible = glass.Checked;
             plainPart.Visible = !glass.Checked;
-            taskbarPage.Frame("Background", 12, 80, 338, glass.Checked ? 288 : 64);
-            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : 395, y = 50 + height + 8;
-            idlePage.Bounds = taskbarPage.Bounds = new Rectangle(9, 50, 362, height);
+            taskbarPage.Group("Background", 12, 80, 338, glass.Checked ? 288 : 64);
+            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : tabs.Page == lookPage ? 270 : 395, y = 50 + height + 8;
+            idlePage.Bounds = taskbarPage.Bounds = lookPage.Bounds = new Rectangle(9, 50, 362, height);
             statusBox = new Rectangle(9, y, 276, 28);
             close.Bounds = new Rectangle(295, y + 1, 76, 26);
             ClientSize = new Size(380, y + 28 + 9);
+            closeBox.Place(380);
             ResumeLayout();
             var screen = Screen.FromControl(this).WorkingArea;
             if (Visible && Bottom > screen.Bottom) Top = Math.Max(screen.Top, screen.Bottom - Height);
@@ -2143,7 +1736,7 @@ namespace IdleHide
         {
             int y = 33 + row * 24;
             glassPart.Label(name, 10, y, 92, 18);
-            var slider = new RetroSlider(name, settings.Glass[option]) { Zero = "Off", Full = "100%" };
+            var slider = new UiSlider(name, settings.Glass[option]) { Zero = "Off", Full = "100%" };
             slider.ValueChanged += (o, e) => Apply();
             glassSliders[option] = glassPart.Put(slider, 108, y, 218, 18);
         }
@@ -2231,6 +1824,9 @@ namespace IdleHide
     // Drawn all in greys when IdleHide is disabled.
     static class MoonIcon
     {
+        static readonly Color Face = Color.FromArgb(192, 192, 192), Shadow = Color.FromArgb(128, 128, 128),
+            Teal = Color.FromArgb(0, 128, 128), Navy = Color.FromArgb(0, 0, 128);
+
         static bool InCircle(double x, double y, double cx, double cy, double r)
         {
             return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
@@ -2254,8 +1850,8 @@ namespace IdleHide
             {
                 if (y == top) return Color.White;
                 int bw = (int)Math.Round(n * 0.28), pad = n >= 24 ? 1 : 0;
-                if (x >= 2 && x < 2 + bw && y > top + pad && y < last - pad) return on ? Retro.Navy : Retro.Shadow;
-                return Retro.Face;
+                if (x >= 2 && x < 2 + bw && y > top + pad && y < last - pad) return on ? Navy : Shadow;
+                return Face;
             }
 
             // The moon sits in a centred square above the taskbar.
@@ -2265,12 +1861,12 @@ namespace IdleHide
             {
                 bool shade = n >= 24 && !InMoon(mx + step * 0.5, my + step * 1.2);
                 if (on) return shade ? Color.Olive : Color.Yellow;
-                return shade ? Retro.Shadow : Color.White;
+                return shade ? Shadow : Color.White;
             }
             // A small star in the moon's opening.
             int sx = (int)Math.Round(left + side * 0.74), sy = 1 + (int)Math.Round(side * 0.30);
             if (n >= 24 ? Math.Abs(x - sx) + Math.Abs(y - sy) <= 1 : x == sx && y == sy) return Color.White;
-            return on ? Retro.Teal : Color.FromArgb(96, 96, 96);
+            return on ? Teal : Color.FromArgb(96, 96, 96);
         }
 
         public static Bitmap Render(int size, bool on)
@@ -2318,6 +1914,58 @@ namespace IdleHide
         }
     }
 
+    // ---------------------------------------------------------------- Claude Code
+    // Every running session keeps a small file with its process and what it is doing. Only those are read.
+    // Undocumented: if the files change, sessions just don't count any more.
+    static class ClaudeCode
+    {
+        static readonly System.Text.RegularExpressions.Regex Busy = new System.Text.RegularExpressions.Regex("\"status\"\\s*:\\s*\"busy\""),
+            Pid = new System.Text.RegularExpressions.Regex("\"pid\"\\s*:\\s*(\\d{1,9})\\b"),
+            Started = new System.Text.RegularExpressions.Regex("\"startedAt\"\\s*:\\s*(\\d{1,15})\\b");
+        static bool working;
+        static uint checkedAt;
+
+        public static bool IsWorking()
+        {
+            uint now = Native.GetTickCount();
+            if (checkedAt != 0 && now - checkedAt < 5000) return working;
+            checkedAt = now;
+            return working = Check();
+        }
+
+        static bool Check()
+        {
+            try
+            {
+                string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+                if (string.IsNullOrEmpty(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+                dir = Path.Combine(dir, "sessions");
+                if (!Directory.Exists(dir)) return false;
+                foreach (var file in Directory.GetFiles(dir, "*.json"))
+                    if (IsWorking(file)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        static bool IsWorking(string file)
+        {
+            try
+            {
+                string text;
+                using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(f)) text = reader.ReadToEnd();
+                var pid = Pid.Match(text);
+                var started = Started.Match(text);
+                if (!pid.Success || !started.Success || !Busy.IsMatch(text)) return false;
+                // A session that crashed leaves its file behind, and another program may get its number later.
+                using (var p = System.Diagnostics.Process.GetProcessById(int.Parse(pid.Groups[1].Value)))
+                    return p.StartTime.ToUniversalTime() <= new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(long.Parse(started.Groups[1].Value) + 5000);
+            }
+            catch { return false; } // not running any more, or just being written
+        }
+    }
+
     // ---------------------------------------------------------------- tray app
     class TrayApp : ApplicationContext
     {
@@ -2327,6 +1975,7 @@ namespace IdleHide
         public const string ExitEventName = "Local\\IdleHide_Exit";
         readonly EventWaitHandle exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
         SettingsForm settingsForm;
+        public static bool Tidy; // a window was closed: give its memory back
 
         readonly Settings settings = Settings.Load();
         readonly NotifyIcon tray = new NotifyIcon();
@@ -2348,7 +1997,8 @@ namespace IdleHide
             iconOn = MoonIcon.MakeIcon(traySize, true);
             iconOff = MoonIcon.MakeIcon(traySize, false);
 
-            var menu = new ContextMenuStrip();
+            Ui.Use(settings);
+            var menu = new ContextMenuStrip { Renderer = new UiMenuRenderer() };
             statusItem = new ToolStripMenuItem("Status") { Enabled = false };
             enabledItem = new ToolStripMenuItem("Hide when idle", null, (s, e) => SetEnabled(!settings.Enabled));
             var open = new ToolStripMenuItem("Settings...", null, (s, e) => ShowSettings());
@@ -2381,6 +2031,12 @@ namespace IdleHide
             SystemEvents.SessionEnded += (s, e) => exitEvent.Set(); // also how installers ask us to close
             SystemEvents.SessionSwitch += (s, e) => restoreSoon = true;
             SystemEvents.PowerModeChanged += (s, e) => { if (e.Mode != PowerModes.StatusChange) restoreSoon = true; };
+            SystemEvents.UserPreferenceChanged += (s, e) =>
+            {
+                if (settings.Mode != Ui.MatchWindows || e.Category != UserPreferenceCategory.General) return;
+                Ui.Use(settings);
+                if (settingsForm != null) settingsForm.TakeTheme();
+            };
             AppDomain.CurrentDomain.ProcessExit += (s, e) => Shell.Show();
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Shell.Show();
             Application.ThreadException += (s, e) => Shell.Show();
@@ -2407,6 +2063,7 @@ namespace IdleHide
         // Slow loop: figure out true idle time.
         void SlowTick(object sender, EventArgs e)
         {
+            if (Tidy && settingsForm == null) { Tidy = false; GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
             bool glassWasShowing = GlassLook.Showing;
             GlassLook.KeepRunning();
             if (GlassLook.Showing != glassWasShowing) ApplyTaskbar(settings);
@@ -2433,6 +2090,7 @@ namespace IdleHide
             if (Capture.InUse()) return "mic/camera in use";
             if (Audio.IsPlaying()) return "audio playing";
             if (AppWindows.AnyFullscreen()) return "fullscreen app";
+            if (ClaudeCode.IsWorking()) return ""; // counts as activity, without a reason in the status
             return null;
         }
 
@@ -2478,7 +2136,7 @@ namespace IdleHide
             if (settingsForm == null)
             {
                 settingsForm = new SettingsForm(this, settings);
-                settingsForm.FormClosed += (s, e) => { settingsForm = null; };
+                settingsForm.FormClosed += (s, e) => { settingsForm = null; Tidy = true; };
                 settingsForm.Show();
             }
             if (settingsForm.WindowState == FormWindowState.Minimized) settingsForm.WindowState = FormWindowState.Normal;

@@ -2,11 +2,12 @@
 
 A small Windows 11 tray app that clears your screen when you are really away, and makes the taskbar look the way you want.
 
-- **Hides the desktop icons, the taskbar and your open windows** when you are idle, or only the ones you choose, and brings
+- **Hides the desktop icons, the taskbar, the mouse cursor and your open windows** when you are idle, or only the ones you choose, and brings
   them back the moment you touch the mouse or keyboard.
-- **Notifications your way while you are away**: the usual Windows ones, a retro pop-up in the middle of the screen, or none.
+- **Notifications your way while you are away**: the usual Windows ones, a pop-up in the middle of the screen, or none.
 - **Fades the taskbar**, with separate sliders for its background and for its icons, from normal to completely invisible.
 - **Liquid glass taskbar** that bends the wallpaper behind it, including live wallpapers.
+- **Retro or modern**, light or dark, in your own colours.
 
 | In use | Idle |
 | :---: | :---: |
@@ -27,9 +28,15 @@ To remove IdleHide, use **Settings > Apps > Installed apps**. Explorer keeps one
 ## Settings
 Double-click the moon in the tray. Changes take effect immediately and are remembered.
 
-![The two pages of the settings window](docs/images/settings.png)
+![The Idle and Taskbar pages of the settings window](docs/images/settings.png)
 
 Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
+
+### Appearance
+On the **Appearance** page you choose how IdleHide's own windows look: retro or modern, light or dark or the same as Windows, and
+which window and accent colours. It applies to the settings, the tray menu, the notification pop-up and the installer's updates.
+
+![The settings and a notification in four themes](docs/images/themes.png)
 
 ## Hiding when idle
 IdleHide waits until there has been no mouse or keyboard input for the time you choose (5 minutes by default). It does not count
@@ -38,12 +45,27 @@ you as idle while:
 - an app is using the microphone or camera, such as a call,
 - an app is fullscreen on any monitor, even if it is not the one you used last.
 
-Choose what gets hidden on the **Idle** page: desktop icons, taskbar, the tray's hidden icon menu, open
-windows, or any mix. Open windows are minimized, and
+Choose what gets hidden on the **Idle** page: desktop icons, taskbar, the tray's hidden icon menu, the mouse
+cursor, open windows, or any mix. Open windows are minimized, and
 on your return they go back to how they were: same order, same size, and the same one active. Windows that were already
 minimized stay that way. Untick **Bring them back when I return** to leave them all minimized.
 
 Programs that run as administrator may stay open, because Windows protects them from ordinary apps.
+
+### If something goes wrong while hidden
+You should never be left with an empty screen, so a second small program, `IdleHideGuard.exe`, runs while things are hidden:
+
+| What happens | What brings everything back |
+| --- | --- |
+| IdleHide crashes or is ended | The guard, at once |
+| IdleHide freezes | The guard, about 3 seconds after you touch the mouse or keyboard. It then restarts IdleHide |
+| Both are ended together | The taskbar and icons return by themselves, then the rest, in about 2 seconds |
+| Explorer restarts | Explorer shows its taskbar and icons, and the rest returns when you do |
+| Shutdown, sign-out, sleep, lock screen, administrator prompt | IdleHide, before or as it happens |
+| Power cut or forced restart | Windows starts with its normal screen, and IdleHide undoes what is left when you sign in |
+| IdleHide is updated or removed | The installer |
+
+IdleHide hides nothing if the guard can't start.
 
 ### Notifications while hidden
 | Choice | What happens |
@@ -58,7 +80,7 @@ On the hidden desktop it looks like this:
 
 ![The pop-up in the middle of an otherwise empty desktop](docs/images/desktop-notification.png)
 
-A click on the pop-up opens the app, but not the exact message. Buttons and reply boxes are not shown.
+The pop-up shows a picture only if the notification came with one, such as the sender of a message. A click on it opens the app, but not the exact message. Buttons and reply boxes are not shown.
 
 For the last two, IdleHide turns on Windows' Do Not Disturb while the screen is hidden, and turns it off when you return.
 Everything is still in the notification centre afterwards. Alarms always show the standard way. If you turned on Do Not Disturb
@@ -98,13 +120,14 @@ Maximized windows end above the taskbar and are not affected. Neither is plain t
 | File | Purpose |
 | --- | --- |
 | `IdleHide.exe` | The app itself, and the only thing you start |
-| `IdleHideTap.v2.dll` | Fades parts of the taskbar |
+| `IdleHideGuard.exe` | Brings everything back if IdleHide can't. Runs only while things are hidden |
+| `IdleHideTap.v3.dll` | Fades parts of the taskbar, and shows it again if everything else was ended |
 | `IdleHideGlass.exe` | Draws the glass. IdleHide starts and stops it |
 | `Uninstall.exe` | Removes IdleHide; a copy of the installer |
 
 Windows 11 has no setting for fading the taskbar. It is drawn with XAML inside `explorer.exe`, so IdleHide loads the DLL into
-Explorer through Microsoft's XAML diagnostics interface, and the DLL changes the opacity of two elements. This happens only once
-you use transparency or glass. When IdleHide exits or crashes, the DLL restores the normal taskbar.
+Explorer through Microsoft's XAML diagnostics interface, and the DLL changes the opacity of two elements. This happens only if
+you use transparency or glass, or hide the taskbar or the desktop icons. When IdleHide exits or crashes, the DLL restores the normal taskbar.
 
 The glass is drawn with Direct3D in a click-through window directly under each taskbar.
 

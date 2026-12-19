@@ -1,6 +1,6 @@
 // The installer: one exe that holds the files of IdleHide as resources. It installs for the current user
 // only, so it needs no administrator rights. A copy of it in the IdleHide folder is the uninstaller.
-// It is compiled together with IdleHide.cs, for the retro controls. Build: src-tap\build.cmd
+// It is compiled together with IdleHide.cs, for the theme and the controls. Build: src-tap\build.cmd
 //   IdleHideSetup.exe /S    installs or updates without asking
 //   Uninstall.exe /S        removes without asking, and keeps the settings
 
@@ -23,6 +23,7 @@ namespace IdleHide
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Ui.Use(Settings.Load()); // an update looks like the IdleHide that is installed
             bool remove = Path.GetFileName(Application.ExecutablePath).Equals(Installer.UninstallerName, StringComparison.OrdinalIgnoreCase);
             if (!remove && Installer.WindowsBuild < 22000)
             {
@@ -226,14 +227,16 @@ namespace IdleHide
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(360, 170);
             DoubleBuffered = true;
+            BackColor = Ui.Face;
             Icon = MoonIcon.MakeIcon(32, true);
 
-            var option = remove ? new RetroCheck("Also delete my settings", false)
-                : new RetroCheck("Start with Windows", !update || Startup.IsEnabled());
+            var option = remove ? new UiCheck("Also delete my settings", false)
+                : new UiCheck("Start with Windows", !update || Startup.IsEnabled());
             option.SetBounds(96, 82, 200, 18);
-            var go = new RetroButton(remove ? "Remove" : update ? "Update" : "Install", false) { Bounds = new Rectangle(172, 130, 84, 26) };
-            var cancel = new RetroButton("Cancel", false) { Bounds = new Rectangle(264, 130, 84, 26) };
-            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(339, 5, 16, 14) };
+            var go = new UiButton(remove ? "Remove" : update ? "Update" : "Install", false) { Bounds = new Rectangle(172, 130, 84, 26) };
+            var cancel = new UiButton("Cancel", false) { Bounds = new Rectangle(264, 130, 84, 26) };
+            var closeBox = new UiButton("", true);
+            closeBox.Place(360);
             cancel.Click += (s, e) => Close();
             closeBox.Click += (s, e) => Close();
             go.Click += (s, e) =>
@@ -260,15 +263,13 @@ namespace IdleHide
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            Retro.Raised(g, ClientRectangle, false);
-            using (var bar = new SolidBrush(Retro.Navy)) g.FillRectangle(bar, 3, 3, Width - 6, 18);
-            g.DrawImage(moon, 5, 4, 16, 16);
-            Retro.Text(g, Text, Retro.Bold, new Rectangle(25, 3, 300, 18), Color.White, Retro.Middle);
+            Ui.Window(g, ClientSize, moon, Text, true);
             g.DrawImage(bigMoon, 16, 38, 64, 64);
-            Retro.Text(g, text, Retro.Bold, new Rectangle(96, 42, 250, 36), Color.Black, Retro.Wrap);
-            g.DrawLine(Pens.Gray, 12, 118, Width - 13, 118);
-            g.DrawLine(Pens.White, 12, 119, Width - 13, 119);
+            Ui.Write(g, text, Ui.Normal, new Rectangle(96, 42, 250, 36), Ui.Text, Ui.Wrap);
+            Ui.Divider(g, 12, Width - 13, 118);
         }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.Dress(this); }
 
         // Lets the title bar drag the window.
         protected override void WndProc(ref Message m)
