@@ -1,14 +1,13 @@
-// IdleHide - after a "true" idle period, hides any of: desktop icons, taskbar, open windows.
+// IdleHide - after a "true" idle period, hides any of: desktop icons, taskbar, the tray's
+// hidden-icons pop-up, open windows, notifications (or shows those in a window of its own).
 // True idle = no keyboard/mouse input AND no audio playing AND no app using the
 // mic/webcam (e.g. Discord call) AND no fullscreen app on any monitor.
 // Also fades the Windows 11 taskbar's background and icons (two separate sliders), using
 // IdleHideTap.<version>.dll, which is loaded into explorer.exe. Source and notes: src-tap\.
 // "Liquid glass" for the taskbar is drawn by IdleHideGlass.exe (src-glass\), which this program
 // starts and stops by itself.
-// Build: src-tap\build.cmd does everything. The exe alone is two passes, so it can render its own icon:
-//   csc.exe /target:winexe /out:IdleHide.exe IdleHide.cs
-//   IdleHide.exe --export-icon IdleHide.ico
-//   csc.exe /target:winexe /win32icon:IdleHide.ico /out:IdleHide.exe IdleHide.cs
+// Build: src-tap\build.cmd does everything. The exe is compiled twice, because it renders its own icon
+// (IdleHide.exe --export-icon IdleHide.ico). The installer, setup\Setup.cs, is compiled together with this file.
 
 using System;
 using System.Collections.Generic;
@@ -16,10 +15,19 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Windows.UI.Notifications;
+using Windows.UI.Notifications.Management;
+
+[assembly: AssemblyTitle("IdleHide")]
+[assembly: AssemblyProduct("IdleHide")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace IdleHide
 {
@@ -63,13 +71,15 @@ namespace IdleHide
         public bool Enabled = true;
         public int TimeoutMinutes = 5;
         public bool HideIcons = true, HideTaskbar = true, HideWindows = false;
+        public bool HideOverflow = true; // the tray's "Show hidden icons" pop-up
+        public int Notifications = IdleHide.Notifications.Standard; // what happens to them while hidden
         public bool RestoreWindows = true; // bring minimized windows back on wake
         public int TaskbarBackground = 0; // transparency %, 0 = normal, 100 = invisible
         public int TaskbarIcons = 0;
         public bool GlassOn = false;
         public readonly int[] Glass = (int[])GlassLook.Presets[0].Values.Clone(); // see GlassLook
 
-        static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IdleHide"); } }
+        public static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IdleHide"); } }
         static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
 
         public static Settings Load()
@@ -89,6 +99,8 @@ namespace IdleHide
                     else if (k == "timeoutminutes" && int.TryParse(v, out n) && n >= 1 && n <= 1440) s.TimeoutMinutes = n;
                     else if (k == "hideicons") s.HideIcons = v == "1";
                     else if (k == "hidetaskbar") s.HideTaskbar = v == "1";
+                    else if (k == "hideoverflow") s.HideOverflow = v == "1";
+                    else if (k == "notifications" && int.TryParse(v, out n) && n >= 0 && n <= 2) s.Notifications = n;
                     else if (k == "hidewindows") s.HideWindows = v == "1";
                     else if (k == "restorewindows") s.RestoreWindows = v == "1";
                     else if (k == "taskbarbackgroundtransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarBackground = n;
@@ -115,6 +127,8 @@ namespace IdleHide
                     "timeoutminutes=" + TimeoutMinutes,
                     "hideicons=" + (HideIcons ? "1" : "0"),
                     "hidetaskbar=" + (HideTaskbar ? "1" : "0"),
+                    "hideoverflow=" + (HideOverflow ? "1" : "0"),
+                    "notifications=" + Notifications,
                     "hidewindows=" + (HideWindows ? "1" : "0"),
                     "restorewindows=" + (RestoreWindows ? "1" : "0"),
                     "taskbarbackgroundtransparency=" + TaskbarBackground,
@@ -345,12 +359,38 @@ namespace IdleHide
             return list;
         }
 
+        // The pop-up behind the tray's "Show hidden icons" arrow. It stays up if you leave it open. It is
+        // only hidden, never put back: it is a pop-up, and the arrow opens it again as usual.
+        static void CloseOverflow()
+        {
+            foreach (var cls in new[] { "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow" /* before 22H2 */ })
+            {
+                var h = Native.FindWindow(cls, null);
+                if (h != IntPtr.Zero && Native.IsWindowVisible(h)) Native.ShowWindow(h, Native.SW_HIDE);
+            }
+        }
+
+        // Exists while things are hidden, in case we never get to show them again.
+        static string Marker { get { return Path.Combine(Settings.Dir, "hidden"); } }
+
+        // At startup: shows the taskbar and icons if a crash or a forced exit left them hidden.
+        public static void Recover()
+        {
+            if (!File.Exists(Marker)) return;
+            hidden.AddRange(Taskbars());
+            hidden.Add(FindDesktopIcons());
+            Show(false);
+        }
+
         public static bool IsHidden { get; private set; }
 
         public static void Hide(Settings s)
         {
             IsHidden = true;
+            try { Directory.CreateDirectory(Settings.Dir); File.WriteAllText(Marker, ""); } catch { }
+            Notifications.Begin(s.Notifications);
             if (s.HideWindows) AppWindows.Minimize();
+            if (s.HideOverflow) CloseOverflow();
             var targets = s.HideTaskbar ? Taskbars() : new List<IntPtr>();
             if (s.HideIcons) targets.Add(FindDesktopIcons());
             foreach (var h in targets)
@@ -369,6 +409,8 @@ namespace IdleHide
             hidden.Clear();
             AppWindows.Restore(restoreWindows);
             IsHidden = false;
+            try { File.Delete(Marker); } catch { }
+            Notifications.End();
         }
     }
 
@@ -677,6 +719,456 @@ namespace IdleHide
         }
     }
 
+    // ---------------------------------------------------------------- notifications while hidden
+    // Windows' own banners are kept away by turning on Do Not Disturb, so everything still arrives in the
+    // notification centre. For our own pop-ups we read what arrives there. Do Not Disturb has no official
+    // API; this COM interface is what the Settings app uses.
+    static class Notifications
+    {
+        public const int Standard = 0, None = 1, Own = 2;
+
+        public class Note
+        {
+            public string App = "Notification", AppId, Title = "", Body = "";
+            public Bitmap Icon;    // the app's
+            public Bitmap Picture; // the notification's own, such as who sent a message; often null
+        }
+
+        [ComImport, Guid("F53321FA-34F8-4B7F-B9A3-361877CB94CF")] class QuietHoursCom { }
+
+        [ComImport, Guid("6BFF4732-81EC-4FFB-AE67-B6C1BC29631F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IQuietHours
+        {
+            [PreserveSig] int GetProfile([MarshalAs(UnmanagedType.LPWStr)] out string id);
+            [PreserveSig] int SetProfile([MarshalAs(UnmanagedType.LPWStr)] string id);
+        }
+
+        const string Off = "Microsoft.QuietHoursProfile.Unrestricted";
+        const string On = "Microsoft.QuietHoursProfile.AlarmsOnly"; // the strictest one
+        const int MaxWaiting = 5;
+
+        // Exists while Do Not Disturb is on because of us, in case we never get to turn it off.
+        static string Marker { get { return Path.Combine(Settings.Dir, "do-not-disturb-is-ours"); } }
+
+        static bool active;          // we turned on Do Not Disturb
+        static DateTimeOffset since; // only show what arrived after this
+        static volatile int session; // tells a late worker that its results are no longer wanted
+        static volatile bool reading;
+        static System.Windows.Forms.Timer poll;
+        static readonly HashSet<string> seen = new HashSet<string>();
+        static readonly List<Note> waiting = new List<Note>(); // also the lock for both
+        static NotePopup popup;
+
+        public static string Status { get; private set; }
+
+        static string Profile
+        {
+            get
+            {
+                string id;
+                var quiet = (IQuietHours)new QuietHoursCom();
+                try { Marshal.ThrowExceptionForHR(quiet.GetProfile(out id)); return id; }
+                finally { Marshal.ReleaseComObject(quiet); }
+            }
+            set
+            {
+                var quiet = (IQuietHours)new QuietHoursCom();
+                try { Marshal.ThrowExceptionForHR(quiet.SetProfile(value)); }
+                finally { Marshal.ReleaseComObject(quiet); }
+            }
+        }
+
+        // At startup: undoes what a crash or power cut left behind.
+        public static void Recover()
+        {
+            if (File.Exists(Marker)) TurnOff();
+        }
+
+        static void TurnOff()
+        {
+            try
+            {
+                if (Profile == On) Profile = Off;
+                File.Delete(Marker);
+            }
+            catch { } // the marker stays, so the next start tries again
+        }
+
+        // Whether Windows lets us read notifications; sets Status if not.
+        public static bool CheckAccess(int mode)
+        {
+            Status = "";
+            if (mode != Own) return true;
+            try
+            {
+                if (UserNotificationListener.Current.GetAccessStatus() == UserNotificationListenerAccessStatus.Allowed) return true;
+                var asking = UserNotificationListener.Current.RequestAccessAsync(); // may ask the user
+                Status = "Windows blocks access to notifications. Allow it in Settings > Privacy & security > Notifications.";
+            }
+            catch (Exception ex) { Status = "Can't read notifications: " + ex.Message; }
+            return false;
+        }
+
+        public static void Begin(int mode)
+        {
+            if (active || mode == Standard || !CheckAccess(mode)) return;
+            try
+            {
+                if (Profile != Off) return; // the user's own Do Not Disturb: nothing would pop up anyway
+                Directory.CreateDirectory(Settings.Dir);
+                File.WriteAllText(Marker, "");
+                active = true;
+                Profile = On;
+            }
+            catch (Exception ex)
+            {
+                End();
+                Status = "Couldn't turn off Windows' notifications: " + ex.Message;
+                return;
+            }
+            if (mode != Own) return;
+            since = DateTimeOffset.Now;
+            if (poll == null)
+            {
+                poll = new System.Windows.Forms.Timer { Interval = 400 };
+                poll.Tick += (s, e) => Poll();
+            }
+            poll.Start();
+        }
+
+        public static void End()
+        {
+            if (!active) return;
+            active = false;
+            session++;
+            if (poll != null) poll.Stop();
+            lock (waiting) { waiting.Clear(); seen.Clear(); } // all still in the notification centre
+            TurnOff();
+        }
+
+        static void Poll()
+        {
+            if (popup == null)
+            {
+                Note next = null;
+                bool more;
+                lock (waiting)
+                {
+                    if (waiting.Count > 0) { next = waiting[0]; waiting.RemoveAt(0); }
+                    more = waiting.Count > 0;
+                }
+                if (next != null) Show(next, more);
+            }
+            if (reading) return;
+            reading = true;
+            int mine = session;
+            var from = since;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { Read(mine, from); }
+                catch { } // try again next time
+                finally { reading = false; }
+            });
+        }
+
+        static T Wait<T>(Windows.Foundation.IAsyncOperation<T> op)
+        {
+            for (int i = 0; op.Status == Windows.Foundation.AsyncStatus.Started; i++)
+            {
+                if (i == 300) { op.Cancel(); throw new TimeoutException(); }
+                Thread.Sleep(10);
+            }
+            return op.GetResults();
+        }
+
+        static void Read(int mine, DateTimeOffset from)
+        {
+            var arrived = new List<UserNotification>(Wait(UserNotificationListener.Current.GetNotificationsAsync(NotificationKinds.Toast)));
+            arrived.Sort((a, b) => a.CreationTime.CompareTo(b.CreationTime));
+            foreach (var n in arrived)
+            {
+                if (n.CreationTime < from) continue;
+                lock (waiting)
+                    if (mine != session || !seen.Add(n.Id + "/" + n.CreationTime.Ticks)) continue;
+                Note note;
+                try { note = Describe(n); }
+                catch { continue; } // withdrawn by its app in the meantime
+                lock (waiting)
+                {
+                    if (mine != session) return;
+                    if (waiting.Count == MaxWaiting) waiting.RemoveAt(0);
+                    waiting.Add(note);
+                }
+            }
+        }
+
+        static Note Describe(UserNotification n)
+        {
+            var note = new Note();
+            try
+            {
+                note.AppId = n.AppInfo.AppUserModelId;
+                note.App = n.AppInfo.DisplayInfo.DisplayName;
+            }
+            catch { } // not every app has a name
+            note.Icon = NoteArt.AppIcon(note.AppId);
+            note.Picture = NoteArt.Picture(n.Id);
+            var binding = n.Notification.Visual.GetBinding("ToastGeneric");
+            if (binding == null) return note;
+            var body = new List<string>();
+            bool first = true;
+            foreach (var t in binding.GetTextElements())
+            {
+                if (first) note.Title = t.Text; else if (t.Text.Length > 0) body.Add(t.Text);
+                first = false;
+            }
+            note.Body = string.Join("\n", body);
+            return note;
+        }
+
+        // Shows a sample, for the settings window.
+        public static void Preview()
+        {
+            if (popup != null) popup.Close();
+            Show(new Note { App = "IdleHide", Icon = MoonIcon.Render(48, true), Title = "This is a notification", Body = "While your screen is hidden, notifications look like this. Click one to open its app." }, false);
+        }
+
+        static void Show(Note note, bool more)
+        {
+            int seconds;
+            if (!SystemParametersInfo(0x2016 /* SPI_GETMESSAGEDURATION */, 0, out seconds, 0) || seconds < 1) seconds = 5;
+            popup = new NotePopup(note, more ? Math.Min(seconds, 3) : seconds);
+            popup.FormClosed += (s, e) => popup = null;
+            popup.Show();
+            // Some apps, such as Discord, play their own sound.
+            if (!Audio.IsPlaying()) PlaySound("Notification.Default", IntPtr.Zero, 0x10000 /* alias */ | 2 /* no fallback */ | 1 /* async */);
+        }
+
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, out int value, uint flags);
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern bool PlaySound(string sound, IntPtr module, uint flags);
+    }
+
+    // The pictures for a notification. The API that gives us its text has neither of these for desktop apps.
+    static class NoteArt
+    {
+        public const int Size = 48;
+
+        [ComImport, Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellItemImageFactory
+        {
+            [PreserveSig] int GetImage(long size, int flags, out IntPtr bitmap);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER
+        {
+            public int Size, Width, Height;
+            public short Planes, BitCount;
+            public int Compression, SizeImage, XPerMeter, YPerMeter, Used, Important;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHCreateItemFromParsingName(string name, IntPtr bind, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
+        [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bitmap, uint start, uint lines, int[] bits, ref BITMAPINFOHEADER info, uint usage);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+
+        // The same icon as in the Start menu.
+        public static Bitmap AppIcon(string appId)
+        {
+            if (string.IsNullOrEmpty(appId)) return null;
+            IShellItemImageFactory item = null;
+            var h = IntPtr.Zero;
+            try
+            {
+                var iid = typeof(IShellItemImageFactory).GUID;
+                if (SHCreateItemFromParsingName("shell:AppsFolder\\" + appId, IntPtr.Zero, ref iid, out item) != 0) return null;
+                if (item.GetImage(Size | ((long)Size << 32), 4 /* SIIGBF_ICONONLY */, out h) != 0) return null;
+                // Image.FromHbitmap would lose the transparency.
+                var pixels = new int[Size * Size];
+                var info = new BITMAPINFOHEADER { Size = 40, Width = Size, Height = -Size, Planes = 1, BitCount = 32 };
+                using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    var dc = g.GetHdc();
+                    GetDIBits(dc, h, 0, Size, pixels, ref info, 0);
+                    g.ReleaseHdc(dc);
+                }
+                // Some icons come with premultiplied colours, where none can exceed the alpha, and some without.
+                bool straight = Array.Exists(pixels, p => { var c = Color.FromArgb(p); return Math.Max(c.R, Math.Max(c.G, c.B)) > c.A; });
+                var bmp = new Bitmap(Size, Size, straight ? System.Drawing.Imaging.PixelFormat.Format32bppArgb : System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                var data = bmp.LockBits(new Rectangle(0, 0, Size, Size), System.Drawing.Imaging.ImageLockMode.WriteOnly, bmp.PixelFormat);
+                Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+                bmp.UnlockBits(data);
+                return bmp;
+            }
+            catch { return null; }
+            finally
+            {
+                if (h != IntPtr.Zero) DeleteObject(h);
+                if (item != null) Marshal.ReleaseComObject(item);
+            }
+        }
+
+        // SQLite comes with Windows under this name.
+        const string Sqlite = "winsqlite3.dll";
+        [DllImport(Sqlite)] static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
+        [DllImport(Sqlite)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+        [DllImport(Sqlite)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int length, out IntPtr query, IntPtr tail);
+        [DllImport(Sqlite)] static extern int sqlite3_step(IntPtr query);
+        [DllImport(Sqlite)] static extern IntPtr sqlite3_column_blob(IntPtr query, int column);
+        [DllImport(Sqlite)] static extern int sqlite3_column_bytes(IntPtr query, int column);
+        [DllImport(Sqlite)] static extern int sqlite3_finalize(IntPtr query);
+        [DllImport(Sqlite)] static extern int sqlite3_close(IntPtr db);
+
+        // The XML the app sent, from Windows' own list of notifications. Undocumented, so it may stop working.
+        static string Payload(uint id)
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Windows\Notifications\wpndatabase.db");
+            IntPtr db, query = IntPtr.Zero;
+            var utf8 = System.Text.Encoding.UTF8;
+            try
+            {
+                if (sqlite3_open_v2(utf8.GetBytes(path + "\0"), out db, 1 /* read only */, IntPtr.Zero) != 0) { sqlite3_close(db); return null; }
+                try
+                {
+                    sqlite3_busy_timeout(db, 500);
+                    if (sqlite3_prepare_v2(db, utf8.GetBytes("SELECT Payload FROM Notification WHERE Type = 'toast' AND Id = " + id + "\0"), -1, out query, IntPtr.Zero) != 0) return null;
+                    if (sqlite3_step(query) != 100 /* SQLITE_ROW */) return null;
+                    var blob = sqlite3_column_blob(query, 0);
+                    var bytes = new byte[sqlite3_column_bytes(query, 0)];
+                    if (bytes.Length == 0) return null;
+                    Marshal.Copy(blob, bytes, 0, bytes.Length);
+                    return utf8.GetString(bytes);
+                }
+                finally { sqlite3_finalize(query); sqlite3_close(db); }
+            }
+            catch { return null; }
+        }
+
+        // The picture an app put in place of its logo. Only files on this PC: never fetches anything.
+        public static Bitmap Picture(uint id)
+        {
+            try
+            {
+                string payload = Payload(id);
+                if (payload == null) return null;
+                var xml = new System.Xml.XmlDocument { XmlResolver = null };
+                xml.LoadXml(payload.TrimStart('\uFEFF'));
+                var image = xml.SelectSingleNode("//binding/image[@placement='appLogoOverride']") as System.Xml.XmlElement;
+                if (image == null) return null;
+                string path = image.GetAttribute("src");
+                if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) path = new Uri(path).LocalPath;
+                if (path.Length < 3 || !char.IsLetter(path[0]) || path[1] != ':' || !File.Exists(path)) return null;
+                using (var stream = new MemoryStream(File.ReadAllBytes(path)))
+                using (var full = Image.FromStream(stream))
+                {
+                    var bmp = new Bitmap(Size, Size);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        int side = Math.Min(full.Width, full.Height); // the middle, if it isn't square
+                        g.DrawImage(full, new Rectangle(0, 0, Size, Size), new Rectangle((full.Width - side) / 2, (full.Height - side) / 2, side, side), GraphicsUnit.Pixel);
+                    }
+                    if (image.GetAttribute("hint-crop") != "circle") return bmp;
+                    var round = new Bitmap(Size, Size);
+                    using (bmp)
+                    using (var brush = new TextureBrush(bmp))
+                    using (var g = Graphics.FromImage(round))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.FillEllipse(brush, 0, 0, Size - 1, Size - 1);
+                    }
+                    return round;
+                }
+            }
+            catch { return null; }
+        }
+    }
+
+    // One notification in the middle of the main monitor. It never takes the focus.
+    class NotePopup : Form
+    {
+        const int W = 420, TextLeft = 76, MaxBody = 112;
+        readonly Notifications.Note note;
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 100 };
+        readonly Rectangle title, body;
+
+        public NotePopup(Notifications.Note note, int seconds)
+        {
+            this.note = note;
+            Text = note.App;
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            DoubleBuffered = true;
+            int w = W - TextLeft - 16;
+            title = new Rectangle(TextLeft, 34, w, Math.Min(40, Retro.MeasureWrapped(note.Title, Retro.BigBold, w)));
+            int y = title.Height > 0 ? title.Bottom + 5 : title.Top;
+            body = new Rectangle(TextLeft, y, w, Math.Min(MaxBody, Retro.MeasureWrapped(note.Body, Retro.BigPlain, w)));
+            int h = Math.Max(body.Bottom, 34 + NoteArt.Size) + 14;
+            var screen = Screen.PrimaryScreen.Bounds;
+            Bounds = new Rectangle(screen.X + (screen.Width - W) / 2, screen.Y + (screen.Height - h) / 2, W, h);
+
+            var closeBox = new RetroButton("", true) { Bounds = new Rectangle(W - 21, 5, 16, 14) };
+            closeBox.Click += (s, e) => Close();
+            Controls.Add(closeBox);
+            Click += (s, e) => { OpenApp(); Close(); };
+            if (note.AppId != null) Cursor = Cursors.Hand;
+            closeBox.Cursor = Cursors.Default;
+
+            uint start = Native.GetTickCount();
+            timer.Tick += (s, e) =>
+            {
+                if (Native.GetTickCount() - start < seconds * 1000) return;
+                // Stays while someone points at it, but not for a mouse that was left lying there.
+                if (!Shell.IsHidden && Bounds.Contains(Cursor.Position)) return;
+                Close();
+            };
+            timer.Start();
+            Disposed += (s, e) => {
+                timer.Dispose();
+                if (note.Icon != null) note.Icon.Dispose();
+                if (note.Picture != null) note.Picture.Dispose();
+            };
+        }
+
+        void OpenApp()
+        {
+            if (note.AppId == null) return;
+            try { System.Diagnostics.Process.Start("shell:AppsFolder\\" + note.AppId); }
+            catch { } // not an app that can be started
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var p = base.CreateParams;
+                p.ExStyle |= 0x8 /* topmost */ | 0x80 /* not in Alt+Tab */ | 0x8000000 /* no activation */;
+                return p;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            Retro.Raised(g, ClientRectangle, false);
+            using (var bar = new SolidBrush(Retro.Navy)) g.FillRectangle(bar, 3, 3, Width - 6, 18);
+            Retro.Text(g, note.App, Retro.Bold, new Rectangle(note.Icon != null ? 25 : 7, 3, Width - 52, 18), Color.White, Retro.Middle | Retro.Ellipsis);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            if (note.Icon != null) g.DrawImage(note.Icon, 5, 4, 16, 16);
+            var art = new Rectangle(14, 34, NoteArt.Size, NoteArt.Size);
+            if ((note.Picture ?? note.Icon) != null) g.DrawImage(note.Picture ?? note.Icon, art);
+            else g.DrawIcon(SystemIcons.Information, art);
+            Retro.Text(g, note.Title, Retro.BigBold, title, Color.Black, Retro.Wrap | Retro.Ellipsis);
+            Retro.Text(g, note.Body, Retro.BigPlain, body, Color.Black, Retro.Wrap | Retro.Ellipsis);
+        }
+    }
+
     // ---------------------------------------------------------------- retro look
     // The Windows 95 style of Datalink Sync (its Retro.cs): same colours, fonts and bevels.
     static class Retro
@@ -685,11 +1177,12 @@ namespace IdleHide
             Teal = Color.FromArgb(0, 128, 128), Navy = Color.FromArgb(0, 0, 128);
 
         // "MS Sans Serif" is a bitmap font that GDI+ can't draw, so text goes through GDI.
-        public static readonly IntPtr Bold = MakeFont(700), Plain = MakeFont(400);
+        public static readonly IntPtr Bold = MakeFont(11, 700), Plain = MakeFont(11, 400),
+            BigBold = MakeFont(16, 700), BigPlain = MakeFont(13, 400); // for notifications
 
-        static IntPtr MakeFont(int weight)
+        static IntPtr MakeFont(int size, int weight)
         {
-            return CreateFont(-11, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 3 /* not smoothed */, 0, "MS Sans Serif");
+            return CreateFont(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 3 /* not smoothed */, 0, "MS Sans Serif");
         }
 
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
@@ -700,7 +1193,7 @@ namespace IdleHide
         [DllImport("gdi32.dll")] static extern int SetTextColor(IntPtr dc, int color);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int DrawText(IntPtr dc, string s, int n, ref Native.RECT r, uint format);
 
-        public const uint Left = 0, Center = 1, Middle = 0x24 /* centred on one line */, Wrap = 0x10;
+        public const uint Left = 0, Center = 1, Middle = 0x24 /* centred on one line */, Wrap = 0x10, Ellipsis = 0x8000 | 0x2000 /* only whole lines */;
 
         public static void Text(Graphics g, string s, IntPtr font, Rectangle r, Color color, uint format)
         {
@@ -727,6 +1220,20 @@ namespace IdleHide
                 SelectObject(dc, old);
                 g.ReleaseHdc(dc);
                 return rect.Right;
+            }
+        }
+
+        public static int MeasureWrapped(string s, IntPtr font, int width)
+        {
+            if (s.Length == 0) return 0;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                IntPtr dc = g.GetHdc(), old = SelectObject(dc, font);
+                var rect = new Native.RECT { Right = width };
+                DrawText(dc, s, s.Length, ref rect, 0x400 /* only measure */ | Wrap | 0x2000 | 0x800);
+                SelectObject(dc, old);
+                g.ReleaseHdc(dc);
+                return rect.Bottom;
             }
         }
 
@@ -1195,10 +1702,11 @@ namespace IdleHide
         readonly RetroPage plainPart = new RetroPage(null), glassPart = new RetroPage(null); // of the taskbar page
         readonly RetroTabs tabs;
         readonly RetroButton close;
-        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideWindows, restoreWindows, startup;
+        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideWindows, restoreWindows, startup;
         readonly RetroSpinner minutes;
         readonly RetroSlider background, icons;
         readonly RetroOption plain, glass;
+        readonly RetroOption[] notify = new RetroOption[3]; // by Notifications.Standard, None and Own
         readonly RetroCheck shine, ripple;
         readonly RetroSlider[] glassSliders = new RetroSlider[GlassLook.Count]; // gaps where the option is no slider
         bool loading = true;
@@ -1228,13 +1736,20 @@ namespace IdleHide
             minutes = p.Put(new RetroSpinner("Minutes", s.TimeoutMinutes, 1, 1440), 116, 28, 58, 23);
             p.Label("minutes without input", 182, 31, 130, 18);
             p.Put(new RetroInfo("Never hides while:\n- sound is playing\n- the microphone or camera is in use\n- an app is fullscreen on any monitor"), 318, 33, 13, 13);
-            p.Frame("What to hide", 12, 80, 338, 112);
+            p.Frame("What to hide", 12, 80, 338, 134);
             hideIcons = p.Put(new RetroCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
             hideTaskbar = p.Put(new RetroCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
-            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 138, 300, 18);
-            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 160, 280, 18);
-            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 211, 160, 18);
-            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 208, 88, 25);
+            hideOverflow = p.Put(new RetroCheck("Hidden icons pop-up, if left open", s.HideOverflow), 24, 138, 300, 18);
+            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 160, 300, 18);
+            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 182, 280, 18);
+            p.Frame("Notifications while hidden", 12, 230, 338, 90);
+            notify[Notifications.Standard] = p.Put(new RetroOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 244, 250, 18);
+            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style, centred on main monitor", s.Notifications == Notifications.Own), 24, 266, 250, 18);
+            notify[Notifications.None] = p.Put(new RetroOption("No notifications", s.Notifications == Notifications.None), 24, 288, 120, 18);
+            p.Put(new RetroInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 291, 13, 13);
+            p.Put(new RetroButton("Preview", false), 280, 264, 60, 21).Click += (o, e) => Notifications.Preview();
+            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 339, 160, 18);
+            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 336, 88, 25);
             hideNow.Click += (o, e) => app.HideSoon();
 
             // ---- Taskbar
@@ -1285,9 +1800,10 @@ namespace IdleHide
             tabs.Chosen += (o, e) => Fit();
             glass.CheckedChanged += (o, e) => Fit();
 
-            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideWindows, restoreWindows, shine, ripple })
+            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideOverflow, hideWindows, restoreWindows, shine, ripple })
                 check.CheckedChanged += (o, e) => Apply();
             glass.CheckedChanged += (o, e) => Apply();
+            foreach (var option in notify) option.CheckedChanged += (o, e) => { if (((RadioButton)o).Checked) Apply(); };
             startup.CheckedChanged += (o, e) => SetStartup();
             minutes.ValueChanged += (o, e) => Apply();
             background.ValueChanged += (o, e) => Apply();
@@ -1325,7 +1841,7 @@ namespace IdleHide
             glassPart.Visible = glass.Checked;
             plainPart.Visible = !glass.Checked;
             taskbarPage.Frame("Background", 12, 80, 338, glass.Checked ? 288 : 64);
-            int height = tall ? 380 : 245, y = 50 + height + 8;
+            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : 373, y = 50 + height + 8;
             idlePage.Bounds = taskbarPage.Bounds = new Rectangle(9, 50, 362, height);
             statusBox = new Rectangle(9, y, 276, 28);
             close.Bounds = new Rectangle(295, y + 1, 76, 26);
@@ -1395,7 +1911,11 @@ namespace IdleHide
             settings.TimeoutMinutes = minutes.Value;
             settings.HideIcons = hideIcons.Checked;
             settings.HideTaskbar = hideTaskbar.Checked;
+            settings.HideOverflow = hideOverflow.Checked;
             settings.HideWindows = hideWindows.Checked;
+            int mode = Array.FindIndex(notify, o => o.Checked);
+            if (mode != settings.Notifications) Notifications.CheckAccess(mode);
+            settings.Notifications = mode;
             settings.RestoreWindows = restoreWindows.Checked;
             settings.TaskbarBackground = background.Value;
             settings.TaskbarIcons = icons.Value;
@@ -1418,6 +1938,7 @@ namespace IdleHide
 
             string text = TaskbarLook.Status;
             if (string.IsNullOrEmpty(text)) text = GlassLook.Status;
+            if (string.IsNullOrEmpty(text)) text = Notifications.Status;
             bool bad = !string.IsNullOrEmpty(text);
             if (!bad) text = app.Status;
             if (text == status && bad == problem) return;
@@ -1525,6 +2046,9 @@ namespace IdleHide
     {
         public const string ShowEventName = "Local\\IdleHide_ShowTaskbarWindow";
         readonly EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+        // Set by the installer, so that we put everything back before we go.
+        public const string ExitEventName = "Local\\IdleHide_Exit";
+        readonly EventWaitHandle exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
         SettingsForm settingsForm;
 
         readonly Settings settings = Settings.Load();
@@ -1565,6 +2089,9 @@ namespace IdleHide
             UpdateTooltip();
             tray.Visible = true;
 
+            Shell.Recover();
+            Notifications.Recover();
+            Notifications.CheckAccess(settings.Notifications);
             ApplyTaskbar(settings);
 
             slow.Tick += SlowTick;
@@ -1580,6 +2107,7 @@ namespace IdleHide
         // Fast loop: restore instantly on any input; fire "Hide now".
         void FastTick(object sender, EventArgs e)
         {
+            if (exitEvent.WaitOne(0)) { ExitApp(); return; }
             if (showEvent.WaitOne(0)) ShowSettings();
             if (Shell.IsHidden)
             {
@@ -1623,7 +2151,8 @@ namespace IdleHide
             return null;
         }
 
-        bool NothingToHide { get { return !settings.HideIcons && !settings.HideTaskbar && !settings.HideWindows; } }
+        bool NothingToHide { get { return !settings.HideIcons && !settings.HideTaskbar && !settings.HideOverflow && !settings.HideWindows
+            && settings.Notifications == Notifications.Standard; } }
 
         public void HideSoon() { hideNowAt = Native.GetTickCount() + 3000; }
 

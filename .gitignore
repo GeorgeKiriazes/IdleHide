@@ -5,6 +5,8 @@
 *.lib
 *.exp
 IdleHide.ico
+Licenses.txt
+dist/
 
 # Local copies of older versions
 backup-*/

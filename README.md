@@ -4,6 +4,7 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 
 - **Hides the desktop icons, the taskbar and your open windows** when you are idle, or only the ones you choose, and brings
   them back the moment you touch the mouse or keyboard.
+- **Notifications your way while you are away**: the usual Windows ones, a retro pop-up in the middle of the screen, or none.
 - **Fades the taskbar**, with separate sliders for its background and for its icons, from normal to completely invisible.
 - **Liquid glass taskbar** that bends the wallpaper behind it, including live wallpapers.
 
@@ -11,10 +12,20 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 | :---: | :---: |
 | ![Desktop with icons and a glass taskbar](docs/images/desktop-in-use.png) | ![The same desktop with only the wallpaper left](docs/images/desktop-idle.png) |
 
+## Install
+You need 64-bit Windows 11.
+
+1. Download **IdleHideSetup.exe** from the [latest release](https://github.com/GeorgeKiriazes/IdleHide/releases/latest).
+2. Run it. It installs for your account only, so it doesn't ask for administrator rights. To update, run a newer one.
+
+The installer isn't signed, so Windows may warn about an unknown publisher: choose **More info**, then **Run anyway**.
+
+To remove IdleHide, use **Settings > Apps > Installed apps**. Explorer keeps one file loaded until you sign out or restart it.
+
 ## Settings
 Double-click the moon in the tray. Changes take effect immediately and are remembered.
 
-![The two pages of the settings window](docs/images/settings-window.png)
+![The two pages of the settings window](docs/images/settings-window-2.png)
 
 Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
 
@@ -25,11 +36,27 @@ you as idle while:
 - an app is using the microphone or camera, such as a call,
 - an app is fullscreen on any monitor, even if it is not the one you used last.
 
-Choose what gets hidden on the **Idle** page: desktop icons, taskbar, open windows, or any mix. Open windows are minimized, and
+Choose what gets hidden on the **Idle** page: desktop icons, taskbar, the tray's hidden icons pop-up if you left it open, open
+windows, or any mix. Open windows are minimized, and
 on your return they go back to how they were: same order, same size, and the same one active. Windows that were already
 minimized stay that way. Untick **Bring them back when I return** to leave them all minimized.
 
 Programs that run as administrator may stay open, because Windows protects them from ordinary apps.
+
+### Notifications while hidden
+| Choice | What happens |
+| --- | --- |
+| Standard Windows notifications | They show in the corner as always |
+| IdleHide style | They show one at a time in the middle of the main monitor, for as long as Windows shows its own |
+| No notifications | Nothing shows |
+
+![A notification in the IdleHide style](docs/images/notification.png)
+
+A click on the pop-up opens the app, but not the exact message. Buttons and reply boxes are not shown.
+
+For the last two, IdleHide turns on Windows' Do Not Disturb while the screen is hidden, and turns it off when you return.
+Everything is still in the notification centre afterwards. Alarms always show the standard way. If you turned on Do Not Disturb
+yourself, IdleHide leaves it alone and shows nothing either.
 
 ## Taskbar transparency
 On the **Taskbar** page, the background and the icons (with the tray and clock) fade separately:
@@ -61,34 +88,34 @@ the desktop icons. A picture of the whole screen would include the taskbar and t
 in the glass over and over. So if you drag a window partly behind the taskbar, you see wallpaper there instead of the window.
 Maximized windows end above the taskbar and are not affected. Neither is plain transparency, without glass.
 
-## Install
-You need 64-bit Windows 11 and, to build it, the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with
-**Desktop development with C++**. The C# part uses the compiler that comes with Windows.
-
-1. Put this repository in `%LocalAppData%\Programs\IdleHide`.
-2. Run `src-tap\build.cmd`.
-3. Start `IdleHide.exe`, and tick **Start with Windows** in its settings if you like.
-
-To remove it, untick **Start with Windows**, choose **Exit** in the tray menu, restart Explorer (or sign out and in), and delete the folder and
-`%AppData%\IdleHide`.
-
 ## How it works
 | File | Purpose |
 | --- | --- |
 | `IdleHide.exe` | The app itself, and the only thing you start |
 | `IdleHideTap.v2.dll` | Fades parts of the taskbar |
 | `IdleHideGlass.exe` | Draws the glass. IdleHide starts and stops it |
+| `Uninstall.exe` | Removes IdleHide; a copy of the installer |
 
-Windows 11 has no setting for this. Its taskbar is drawn with XAML inside `explorer.exe`, so IdleHide loads the DLL into
+Windows 11 has no setting for fading the taskbar. It is drawn with XAML inside `explorer.exe`, so IdleHide loads the DLL into
 Explorer through Microsoft's XAML diagnostics interface, and the DLL changes the opacity of two elements. This happens only once
 you use transparency or glass. When IdleHide exits or crashes, the DLL restores the normal taskbar.
 
 The glass is drawn with Direct3D in a click-through window directly under each taskbar.
 
+Notifications are read through Windows' notification listener. It leaves out a notification's own picture, such as the sender of a
+message, so IdleHide looks that up in Windows' notification database on your PC. Nothing is stored or sent anywhere.
+
 - A Windows update can rename the taskbar's elements, and the effects then stop working until IdleHide is updated.
+- Do Not Disturb has no official interface for apps either, so a Windows update can also break the notification choices.
 - It was made and tested on one PC, with Windows 11 26H2 (build 26300).
 - Security software may object to a program that loads a DLL into Explorer.
 - Explorer keeps the DLL loaded, so after changing it, raise its version as described at the top of `src-tap/IdleHideTap.cpp`.
+
+## Build it yourself
+You need the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++**. The C#
+part uses the compiler that comes with Windows.
+
+Exit IdleHide if you run it from this folder, then run `src-tap\build.cmd`. It makes the programs, and the installer in `dist`.
 
 ## License
 [MIT](LICENSE). The glass shader and five presets are adapted from liquidGL, also MIT: see

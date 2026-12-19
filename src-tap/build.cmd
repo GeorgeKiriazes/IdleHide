@@ -1,7 +1,7 @@
 @echo off
 rem Builds IdleHideTap.dll (needs the Visual Studio C++ build tools) and IdleHide.exe into the parent folder.
-rem Also builds IdleHideGlass.exe (src-glass).
-rem Quit IdleHide first. "build.cmd exe" rebuilds only IdleHide.exe, "build.cmd glass" only IdleHideGlass.exe.
+rem Also builds IdleHideGlass.exe (src-glass) and the installer, dist\IdleHideSetup.exe (setup).
+rem Quit IdleHide first. "build.cmd exe" rebuilds only IdleHide.exe and the installer, "build.cmd glass" only IdleHideGlass.exe.
 rem explorer.exe keeps the DLL loaded: after changing it, bump the version (see IdleHideTap.cpp).
 setlocal
 set VER=v2
@@ -29,10 +29,18 @@ copy /y IdleHideGlass.exe "%OUT%\" >nul || exit /b 1
 if "%1"=="glass" echo Built OK.& exit /b 0
 
 :exe
-set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
-"%CSC%" /nologo /target:winexe /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
+set FW=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
+set MD=%WINDIR%\System32\WinMetadata
+rem The winmd files are how C# sees the Windows notification API.
+set CSC="%FW%\csc.exe" /nologo /target:winexe /platform:x64 /r:"%MD%\Windows.UI.winmd" /r:"%MD%\Windows.Foundation.winmd" /r:"%MD%\Windows.Data.winmd" /r:"%MD%\Windows.ApplicationModel.winmd" /r:"%FW%\System.Runtime.dll" /r:"%FW%\System.Runtime.InteropServices.WindowsRuntime.dll" /r:"%FW%\System.Runtime.WindowsRuntime.dll"
+%CSC% /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
 start /wait "" IdleHide.exe --export-icon "%OBJ%\IdleHide.ico"
-"%CSC%" /nologo /target:winexe /win32icon:IdleHide.ico /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
+%CSC% /win32icon:IdleHide.ico /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
 copy /y IdleHide.ico "%OUT%\" >nul
 copy /y IdleHide.exe "%OUT%\" >nul || exit /b 1
+
+rem The installer, with everything above inside it.
+copy /b "%OUT%\LICENSE"+"%OUT%\THIRD-PARTY-NOTICES.txt" Licenses.txt >nul || exit /b 1
+if not exist "%OUT%\dist" mkdir "%OUT%\dist"
+%CSC% /win32icon:IdleHide.ico /main:IdleHide.SetupProgram /out:"%OUT%\dist\IdleHideSetup.exe" /resource:IdleHide.exe,file:IdleHide.exe /resource:"%OUT%\IdleHideGlass.exe",file:IdleHideGlass.exe /resource:"%OUT%\IdleHideTap.%VER%.dll",file:IdleHideTap.%VER%.dll /resource:Licenses.txt,file:Licenses.txt "%OUT%\setup\Setup.cs" "%OUT%\IdleHide.cs" || exit /b 1
 echo Built OK.
