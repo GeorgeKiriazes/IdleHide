@@ -25,7 +25,7 @@ To remove IdleHide, use **Settings > Apps > Installed apps**. Explorer keeps one
 ## Settings
 Double-click the moon in the tray. Changes take effect immediately and are remembered.
 
-![The two pages of the settings window](docs/images/settings-window-2.png)
+![The two pages of the settings window](docs/images/settings-window-3.png)
 
 Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
 
@@ -36,7 +36,7 @@ you as idle while:
 - an app is using the microphone or camera, such as a call,
 - an app is fullscreen on any monitor, even if it is not the one you used last.
 
-Choose what gets hidden on the **Idle** page: desktop icons, taskbar, the tray's hidden icons pop-up if you left it open, open
+Choose what gets hidden on the **Idle** page: desktop icons, taskbar, the tray's hidden icon menu, open
 windows, or any mix. Open windows are minimized, and
 on your return they go back to how they were: same order, same size, and the same one active. Windows that were already
 minimized stay that way. Untick **Bring them back when I return** to leave them all minimized.

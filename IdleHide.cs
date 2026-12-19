@@ -25,9 +25,9 @@ using Windows.UI.Notifications.Management;
 
 [assembly: AssemblyTitle("IdleHide")]
 [assembly: AssemblyProduct("IdleHide")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 namespace IdleHide
 {
@@ -1739,12 +1739,12 @@ namespace IdleHide
             p.Frame("What to hide", 12, 80, 338, 134);
             hideIcons = p.Put(new RetroCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
             hideTaskbar = p.Put(new RetroCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
-            hideOverflow = p.Put(new RetroCheck("Hidden icons pop-up, if left open", s.HideOverflow), 24, 138, 300, 18);
+            hideOverflow = p.Put(new RetroCheck("Hidden icon menu", s.HideOverflow), 24, 138, 300, 18);
             hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 160, 300, 18);
             restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 182, 280, 18);
             p.Frame("Notifications while hidden", 12, 230, 338, 90);
             notify[Notifications.Standard] = p.Put(new RetroOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 244, 250, 18);
-            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style, centred on main monitor", s.Notifications == Notifications.Own), 24, 266, 250, 18);
+            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style", s.Notifications == Notifications.Own), 24, 266, 250, 18);
             notify[Notifications.None] = p.Put(new RetroOption("No notifications", s.Notifications == Notifications.None), 24, 288, 120, 18);
             p.Put(new RetroInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 291, 13, 13);
             p.Put(new RetroButton("Preview", false), 280, 264, 60, 21).Click += (o, e) => Notifications.Preview();
