@@ -10,13 +10,15 @@ A small Windows 11 tray app that clears your screen when you are really away, an
 
 | In use | Idle |
 | :---: | :---: |
-| ![Desktop with icons and a glass taskbar](docs/images/desktop-in-use.png) | ![The same desktop with only the wallpaper left](docs/images/desktop-idle.png) |
+| ![Desktop with icons and a glass taskbar](docs/images/desktop.png) | ![The same desktop with only the wallpaper left](docs/images/desktop-hidden.png) |
 
 ## Install
 You need 64-bit Windows 11.
 
 1. Download **IdleHideSetup.exe** from the [latest release](https://github.com/GeorgeKiriazes/IdleHide/releases/latest).
 2. Run it. It installs for your account only, so it doesn't ask for administrator rights. To update, run a newer one.
+
+![The installer](docs/images/installer.png)
 
 The installer isn't signed, so Windows may warn about an unknown publisher: choose **More info**, then **Run anyway**.
 
@@ -25,7 +27,7 @@ To remove IdleHide, use **Settings > Apps > Installed apps**. Explorer keeps one
 ## Settings
 Double-click the moon in the tray. Changes take effect immediately and are remembered.
 
-![The two pages of the settings window](docs/images/settings-window-3.png)
+![The two pages of the settings window](docs/images/settings.png)
 
 Right-click the moon to turn hiding on or off, to hide everything now, or to exit. The icon is grey while hiding is off.
 
@@ -50,7 +52,11 @@ Programs that run as administrator may stay open, because Windows protects them 
 | IdleHide style | They show one at a time in the middle of the main monitor, for as long as Windows shows its own |
 | No notifications | Nothing shows |
 
-![A notification in the IdleHide style](docs/images/notification.png)
+![A notification in the IdleHide style](docs/images/notification-popup.png)
+
+On the hidden desktop it looks like this:
+
+![The pop-up in the middle of an otherwise empty desktop](docs/images/desktop-notification.png)
 
 A click on the pop-up opens the app, but not the exact message. Buttons and reply boxes are not shown.
 
@@ -61,7 +67,7 @@ yourself, IdleHide leaves it alone and shows nothing either.
 ## Taskbar transparency
 On the **Taskbar** page, the background and the icons (with the tray and clock) fade separately:
 
-![The taskbar at different transparency settings](docs/images/transparency.png)
+![The taskbar at different transparency settings](docs/images/taskbar-transparency.png)
 
 If you make the icons invisible, the moon is invisible too. To get the settings back, start `IdleHide.exe` again.
 
@@ -69,7 +75,7 @@ If you make the icons invisible, the moon is invisible too. To get the settings 
 On the **Taskbar** page, choose **Liquid glass** as the background, then pick a preset or set it up yourself. Default, Alien, Pulse, Frost and Edge come from
 [liquidGL](https://github.com/naughtyduk/liquidGL); Pill is a clearer, floating bar.
 
-![The glass presets](docs/images/glass-looks.png)
+![The glass presets](docs/images/glass-presets.png)
 
 | Option | What it does |
 | --- | --- |
