@@ -3,6 +3,8 @@
 //
 // Loaded through the XAML diagnostics API (InitializeXamlDiagnosticsEx). It only ever
 // touches UIElement.Opacity, and puts everything back to 1.0 when IdleHide goes away.
+// It is also the last safety net: if IdleHide and its guard are both ended while the taskbar or the
+// desktop icons are hidden, it shows them again and has IdleHideGuard.exe undo the rest.
 //
 // Shared with IdleHide.cs (keep in sync): CLSID, SharedState, and the Local\ names below.
 // Explorer never unloads this DLL. To replace it without restarting explorer, bump the version
@@ -26,7 +28,7 @@
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Xaml.h>
 
-#define TAP_NAME(x) L"Local\\IdleHide_v2_" x
+#define TAP_NAME(x) L"Local\\IdleHide_v3_" x
 
 namespace wux = winrt::Windows::UI::Xaml;
 namespace wuc = winrt::Windows::UI::Core;
@@ -39,6 +41,7 @@ struct SharedState
     LONG ownerPid;              // IdleHide.exe; when it exits we restore the taskbar
     LONG backgroundTransparency; // 0 = normal, 100 = invisible
     LONG iconTransparency;
+    LONG hidden;                // what IdleHide has hidden right now: 1 = taskbars, 2 = desktop icons
 };
 
 enum class Part { Background, Icons };
@@ -82,6 +85,43 @@ static void ApplyAll() noexcept
     }
 }
 
+static void ShowAgain(HWND h) { if (h && !IsWindowVisible(h)) ShowWindowAsync(h, SW_SHOWNA); }
+
+// IdleHide is gone. If it left things hidden, show them.
+static void Rescue(LONG hidden)
+{
+    for (int i = 0; i < 4; i++)
+    {
+        if (hidden & 1)
+        {
+            ShowAgain(FindWindowW(L"Shell_TrayWnd", nullptr));
+            for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr;) ShowAgain(w);
+        }
+        if (hidden & 2)
+        {
+            HWND icons = FindWindowExW(FindWindowW(L"Progman", nullptr), nullptr, L"SHELLDLL_DefView", nullptr);
+            for (HWND w = nullptr; !icons && (w = FindWindowExW(nullptr, w, L"WorkerW", nullptr)) != nullptr;)
+                icons = FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr);
+            ShowAgain(icons);
+        }
+        Sleep(400);
+    }
+    // By now the guard would have cleared this file. If it is still there, the guard is gone too.
+    wchar_t file[MAX_PATH], exe[MAX_PATH + 40] = L"\"";
+    if (!ExpandEnvironmentStringsW(L"%APPDATA%\\IdleHide\\hidden", file, MAX_PATH) || GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES) return;
+    HMODULE me = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&Rescue, &me);
+    DWORD n = GetModuleFileNameW(me, exe + 1, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    wchar_t* name = wcsrchr(exe, L'\\');
+    if (!name) return;
+    name[1] = 0;
+    if (wcscat_s(exe, L"IdleHideGuard.exe\" --recover")) return;
+    STARTUPINFOW si{ sizeof si };
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, exe, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+}
+
 static int Clamp(LONG v) { return v < 0 ? 0 : v > 100 ? 100 : (int)v; }
 
 // Follows IdleHide's settings, and restores the taskbar if IdleHide exits or crashes.
@@ -112,6 +152,7 @@ static DWORD WINAPI Worker(void*)
             g_bg = 0; g_icons = 0;
             ApplyAll();
             CloseHandle(owner); owner = nullptr;
+            if ((DWORD)state->ownerPid == ownerPid) Rescue(state->hidden);   // else a new IdleHide is already there
             WaitForSingleObject(changed, INFINITE);   // only a live IdleHide signals this
             ownerPid = 0;
         }

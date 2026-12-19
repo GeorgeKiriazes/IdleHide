@@ -1,11 +1,13 @@
 // IdleHide - after a "true" idle period, hides any of: desktop icons, taskbar, the tray's
-// hidden-icons pop-up, open windows, notifications (or shows those in a window of its own).
+// hidden icon menu, the mouse cursor, open windows, notifications (or shows those in a window of its own).
 // True idle = no keyboard/mouse input AND no audio playing AND no app using the
 // mic/webcam (e.g. Discord call) AND no fullscreen app on any monitor.
 // Also fades the Windows 11 taskbar's background and icons (two separate sliders), using
 // IdleHideTap.<version>.dll, which is loaded into explorer.exe. Source and notes: src-tap\.
 // "Liquid glass" for the taskbar is drawn by IdleHideGlass.exe (src-glass\), which this program
 // starts and stops by itself.
+// While things are hidden, IdleHideGuard.exe (src-guard\) watches over this program and brings them back
+// if it can't.
 // Build: src-tap\build.cmd does everything. The exe is compiled twice, because it renders its own icon
 // (IdleHide.exe --export-icon IdleHide.ico). The installer, setup\Setup.cs, is compiled together with this file.
 
@@ -25,9 +27,9 @@ using Windows.UI.Notifications.Management;
 
 [assembly: AssemblyTitle("IdleHide")]
 [assembly: AssemblyProduct("IdleHide")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyInformationalVersion("1.2.0")]
 
 namespace IdleHide
 {
@@ -72,6 +74,7 @@ namespace IdleHide
         public int TimeoutMinutes = 5;
         public bool HideIcons = true, HideTaskbar = true, HideWindows = false;
         public bool HideOverflow = true; // the tray's "Show hidden icons" pop-up
+        public bool HideCursor = true;
         public int Notifications = IdleHide.Notifications.Standard; // what happens to them while hidden
         public bool RestoreWindows = true; // bring minimized windows back on wake
         public int TaskbarBackground = 0; // transparency %, 0 = normal, 100 = invisible
@@ -100,6 +103,7 @@ namespace IdleHide
                     else if (k == "hideicons") s.HideIcons = v == "1";
                     else if (k == "hidetaskbar") s.HideTaskbar = v == "1";
                     else if (k == "hideoverflow") s.HideOverflow = v == "1";
+                    else if (k == "hidecursor") s.HideCursor = v == "1";
                     else if (k == "notifications" && int.TryParse(v, out n) && n >= 0 && n <= 2) s.Notifications = n;
                     else if (k == "hidewindows") s.HideWindows = v == "1";
                     else if (k == "restorewindows") s.RestoreWindows = v == "1";
@@ -128,6 +132,7 @@ namespace IdleHide
                     "hideicons=" + (HideIcons ? "1" : "0"),
                     "hidetaskbar=" + (HideTaskbar ? "1" : "0"),
                     "hideoverflow=" + (HideOverflow ? "1" : "0"),
+                    "hidecursor=" + (HideCursor ? "1" : "0"),
                     "notifications=" + Notifications,
                     "hidewindows=" + (HideWindows ? "1" : "0"),
                     "restorewindows=" + (RestoreWindows ? "1" : "0"),
@@ -201,6 +206,26 @@ namespace IdleHide
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
 
         public const int SW_HIDE = 0, SW_SHOWNA = 8, SW_SHOWMINNOACTIVE = 7, SW_RESTORE = 9;
+
+        [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+        [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+        [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", CharSet = CharSet.Unicode)]
+        static extern bool GetUserObjectInformation(IntPtr o, int index, System.Text.StringBuilder info, int bytes, out int needed);
+
+        // False while the lock screen, an administrator prompt, Ctrl+Alt+Del or a screen saver is up, or
+        // another user is signed in. We can't see input there.
+        public static bool OnOurDesktop()
+        {
+            var d = OpenInputDesktop(0, false, 1 /* DESKTOP_READOBJECTS */);
+            if (d == IntPtr.Zero) return false;
+            try
+            {
+                int needed;
+                var name = new System.Text.StringBuilder(64);
+                return !GetUserObjectInformation(d, 2 /* UOI_NAME */, name, 128, out needed) || name.ToString().Equals("Default", StringComparison.OrdinalIgnoreCase);
+            }
+            finally { CloseDesktop(d); }
+        }
 
         public static uint LastInputTick()
         {
@@ -331,8 +356,6 @@ namespace IdleHide
     // ---------------------------------------------------------------- shell hide/show
     static class Shell
     {
-        static List<IntPtr> hidden = new List<IntPtr>();
-
         static IntPtr FindDesktopIcons()
         {
             // Win11 24H2+: SHELLDLL_DefView lives under Progman. Older: under a WorkerW.
@@ -359,58 +382,294 @@ namespace IdleHide
             return list;
         }
 
-        // The pop-up behind the tray's "Show hidden icons" arrow. It stays up if you leave it open. It is
-        // only hidden, never put back: it is a pop-up, and the arrow opens it again as usual.
+        // The menu behind the tray's "Show hidden icons" arrow. It stays up if you leave it open. It is only
+        // hidden, never put back: the arrow opens it again as usual.
         static void CloseOverflow()
         {
             foreach (var cls in new[] { "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow" /* before 22H2 */ })
             {
                 var h = Native.FindWindow(cls, null);
-                if (h != IntPtr.Zero && Native.IsWindowVisible(h)) Native.ShowWindow(h, Native.SW_HIDE);
+                if (h != IntPtr.Zero && Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_HIDE);
             }
         }
 
-        // Exists while things are hidden, in case we never get to show them again.
-        static string Marker { get { return Path.Combine(Settings.Dir, "hidden"); } }
-
-        // At startup: shows the taskbar and icons if a crash or a forced exit left them hidden.
-        public static void Recover()
+        // Looked up again each time, because Explorer may have restarted since. "Async" everywhere, so that
+        // a hanging Explorer can't make us hang too.
+        public static void ShowTaskbars()
         {
-            if (!File.Exists(Marker)) return;
-            hidden.AddRange(Taskbars());
-            hidden.Add(FindDesktopIcons());
-            Show(false);
+            foreach (var h in Taskbars())
+                if (!Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_SHOWNA);
+        }
+
+        public static void ShowIcons()
+        {
+            var h = FindDesktopIcons();
+            if (h != IntPtr.Zero && !Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_SHOWNA);
         }
 
         public static bool IsHidden { get; private set; }
+        public static string Problem { get; private set; } // why the last Hide did nothing
+        static HiddenState state;
 
-        public static void Hide(Settings s)
+        // Hides nothing unless what is needed to undo it has been written down and the guard is running.
+        public static bool Hide(Settings s, uint inputAtHide)
         {
-            IsHidden = true;
-            try { Directory.CreateDirectory(Settings.Dir); File.WriteAllText(Marker, ""); } catch { }
-            Notifications.Begin(s.Notifications);
-            if (s.HideWindows) AppWindows.Minimize();
-            if (s.HideOverflow) CloseOverflow();
-            var targets = s.HideTaskbar ? Taskbars() : new List<IntPtr>();
-            if (s.HideIcons) targets.Add(FindDesktopIcons());
-            foreach (var h in targets)
+            var bars = new List<IntPtr>();
+            if (s.HideTaskbar) foreach (var h in Taskbars()) if (Native.IsWindowVisible(h)) bars.Add(h);
+            var icons = s.HideIcons ? FindDesktopIcons() : IntPtr.Zero;
+            if (!Native.IsWindowVisible(icons)) icons = IntPtr.Zero;
+            var windows = s.HideWindows ? AppWindows.Open() : new List<IntPtr>();
+            state = new HiddenState
             {
-                if (h != IntPtr.Zero && Native.IsWindowVisible(h))
+                Taskbars = bars.Count > 0, Icons = icons != IntPtr.Zero, RestoreWindows = s.RestoreWindows,
+                Foreground = Native.GetForegroundWindow(), Quiet = s.Notifications != Notifications.Standard
+            };
+            state.Windows.AddRange(windows);
+            Problem = "";
+            try { state.Save(); }
+            catch (Exception ex) { Problem = "Not hiding: " + ex.Message; HiddenState.Forget(); return false; }
+            if (!Guard.Start(inputAtHide)) { Problem = "Not hiding: IdleHideGuard.exe is missing or blocked."; HiddenState.Forget(); return false; }
+
+            IsHidden = true;
+            try
+            {
+                TaskbarLook.SetHidden(bars.Count > 0, icons != IntPtr.Zero);
+                Notifications.Begin(s.Notifications);
+                AppWindows.Minimize(windows);
+                if (s.HideOverflow) CloseOverflow();
+                foreach (var h in bars) Native.ShowWindowAsync(h, Native.SW_HIDE);
+                if (icons != IntPtr.Zero) Native.ShowWindowAsync(icons, Native.SW_HIDE);
+                if (s.HideCursor) CursorCover.Cover();
+            }
+            catch { Show(); throw; }
+            return true;
+        }
+
+        public static void Show()
+        {
+            if (!IsHidden) return;
+            IsHidden = false;
+            try { CursorCover.Uncover(); } catch { }
+            try { Notifications.End(); } catch { }
+            state.Restore();
+            TaskbarLook.SetHidden(false, false);
+            Guard.Done();
+        }
+
+        // Asked once a second while hidden: without a guard we don't stay hidden.
+        public static bool Guarded(uint inputAtHide) { return Guard.IsAlive || Guard.Start(inputAtHide); }
+    }
+
+    // What has been hidden. It is kept in a file too, for the guard, for the next start, and for the next
+    // sign-in if the PC goes down meanwhile.
+    class HiddenState
+    {
+        public bool Taskbars, Icons, RestoreWindows = true, Quiet;
+        public readonly List<IntPtr> Windows = new List<IntPtr>(); // front to back
+        public IntPtr Foreground;
+        bool quietWasOff;
+
+        static string FilePath { get { return Path.Combine(Settings.Dir, "hidden"); } }
+        const string RunOnceKey = @"Software\Microsoft\Windows\CurrentVersion\RunOnce", RunOnceName = "IdleHideRecover";
+
+        static uint ProcessOf(IntPtr h) { uint pid; return Native.GetWindowThreadProcessId(h, out pid) == 0 ? 0 : pid; }
+
+        public void Save()
+        {
+            var lines = new List<string> { "taskbars=" + (Taskbars ? 1 : 0), "icons=" + (Icons ? 1 : 0), "restorewindows=" + (RestoreWindows ? 1 : 0),
+                "quiet=" + (Quiet ? 1 : 0), "foreground=" + Foreground.ToInt64() };
+            foreach (var h in Windows) lines.Add("window=" + h.ToInt64() + "/" + ProcessOf(h));
+            Directory.CreateDirectory(Settings.Dir);
+            File.WriteAllLines(FilePath, lines);
+            using (var k = Registry.CurrentUser.CreateSubKey(RunOnceKey))
+                k.SetValue(RunOnceName, "\"" + Guard.Exe + "\" --recover");
+        }
+
+        public static HiddenState Load()
+        {
+            // If the file can't be read, everything that could be hidden is taken to be.
+            var s = new HiddenState { Taskbars = true, Icons = true, Quiet = true };
+            try
+            {
+                foreach (var line in File.ReadAllLines(FilePath))
                 {
-                    Native.ShowWindow(h, Native.SW_HIDE);
-                    hidden.Add(h);
+                    var i = line.IndexOf('=');
+                    if (i < 0) continue;
+                    string k = line.Substring(0, i), v = line.Substring(i + 1);
+                    long n;
+                    if (k == "taskbars") s.Taskbars = v != "0";
+                    else if (k == "icons") s.Icons = v != "0";
+                    else if (k == "quiet") s.Quiet = v != "0";
+                    else if (k == "restorewindows") s.RestoreWindows = v != "0";
+                    else if (k == "foreground" && long.TryParse(v, out n)) s.Foreground = new IntPtr(n);
+                    else if (k == "window")
+                    {
+                        var part = v.Split('/');
+                        uint pid;
+                        // Handles get reused, by other windows.
+                        if (part.Length == 2 && long.TryParse(part[0], out n) && uint.TryParse(part[1], out pid) && pid != 0 && ProcessOf(new IntPtr(n)) == pid)
+                            s.Windows.Add(new IntPtr(n));
+                    }
                 }
+            }
+            catch { }
+            s.quietWasOff = Notifications.IsOff;
+            return s;
+        }
+
+        // Every step on its own, so that one that fails doesn't stop the others.
+        public void Restore()
+        {
+            if (Taskbars) try { Shell.ShowTaskbars(); } catch { }
+            if (Icons) try { Shell.ShowIcons(); } catch { }
+            if (RestoreWindows) try { AppWindows.Restore(Windows, Foreground); } catch { }
+            if (Quiet) Notifications.Recover(quietWasOff);
+            Forget();
+        }
+
+        // For programs that end right afterwards: sees it through. Explorer may be busy, or just starting.
+        public void MakeSure()
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                Application.DoEvents(); // for the timer in AppWindows.Restore
+                Thread.Sleep(100);
+                if (i % 5 != 4) continue;
+                if (File.Exists(FilePath)) return; // hidden again in the meantime
+                if (Taskbars) Shell.ShowTaskbars();
+                if (Icons) Shell.ShowIcons();
             }
         }
 
-        public static void Show(bool restoreWindows)
+        public static void Forget()
         {
-            foreach (var h in hidden) Native.ShowWindow(h, Native.SW_SHOWNA);
-            hidden.Clear();
-            AppWindows.Restore(restoreWindows);
-            IsHidden = false;
-            try { File.Delete(Marker); } catch { }
-            Notifications.End();
+            try { File.Delete(FilePath); } catch { }
+            try { using (var k = Registry.CurrentUser.CreateSubKey(RunOnceKey)) k.DeleteValue(RunOnceName, false); } catch { }
+        }
+
+        // Undoes what a crash or power cut left behind, if anything.
+        public static void Recover()
+        {
+            Notifications.Recover(false);
+            if (!File.Exists(FilePath)) { Forget(); return; }
+            var s = Load();
+            s.Restore();
+            s.MakeSure();
+        }
+    }
+
+    // Starts and stops IdleHideGuard.exe (src-guard\Guard.cs). Each time something is hidden gets its own.
+    static class Guard
+    {
+        public static readonly string Exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "IdleHideGuard.exe");
+        static EventWaitHandle shown;
+        static string id;
+
+        public static string AliveName(string id) { return "Local\\IdleHide_Guard_" + id; }
+        public static string ReadyName(string id) { return "Local\\IdleHide_GuardReady_" + id; }
+        public static string ShownName(string id) { return "Local\\IdleHide_Shown_" + id; }
+
+        public static bool Start(uint inputAtHide)
+        {
+            try
+            {
+                Done();
+                id = Guid.NewGuid().ToString("N");
+                shown = new EventWaitHandle(false, EventResetMode.ManualReset, ShownName(id));
+                using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyName(id)))
+                {
+                    string args = "--start " + id + " " + System.Diagnostics.Process.GetCurrentProcess().Id + " " + inputAtHide;
+                    using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Exe, args) { UseShellExecute = false })) { }
+                    if (ready.WaitOne(8000)) return true;
+                }
+            }
+            catch { }
+            Done();
+            return false;
+        }
+
+        public static bool IsAlive
+        {
+            get
+            {
+                Mutex m;
+                if (id == null || !Mutex.TryOpenExisting(AliveName(id), out m)) return false;
+                m.Dispose();
+                return true;
+            }
+        }
+
+        public static void Done()
+        {
+            if (shown == null) return;
+            shown.Set();
+            shown.Dispose();
+            shown = null;
+            id = null;
+        }
+    }
+
+    // Hides the mouse cursor: a small, practically invisible window under it that shows none. Blanking the
+    // system cursors instead would outlast a crash. This can't: without us the window is gone, and even if
+    // we hang, the cursor is back as soon as it leaves the window.
+    class CursorCover : Form
+    {
+        const int Side = 64;
+        static CursorCover cover;
+        static IntPtr handle;
+
+        [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr cursor);
+
+        CursorCover()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            ShowInTaskbar = false;
+            BackColor = Color.Black;
+            Opacity = 1 / 255.0; // at 0 it would not be under the mouse
+        }
+
+        public static void Cover()
+        {
+            if (cover == null) cover = new CursorCover();
+            var at = Cursor.Position;
+            cover.Bounds = new Rectangle(at.X - Side / 2, at.Y - Side / 2, Side, Side);
+            handle = cover.Handle;
+            cover.Show();
+            Raise();
+        }
+
+        // Back on top, after another window of ours came up.
+        public static void Raise()
+        {
+            if (cover != null && cover.Visible) Native.SetWindowPos(handle, new IntPtr(-1), 0, 0, 0, 0, 0x10 | 0x2 | 0x1);
+        }
+
+        public static void Uncover()
+        {
+            if (cover == null) return;
+            if (cover.InvokeRequired) Native.ShowWindowAsync(handle, Native.SW_HIDE); // we are exiting
+            else cover.Hide();
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var p = base.CreateParams;
+                p.ExStyle |= 0x8 /* topmost */ | 0x80 /* not in Alt+Tab */ | 0x8000000 /* no activation */;
+                return p;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x20 /* WM_SETCURSOR */) { SetCursor(IntPtr.Zero); m.Result = (IntPtr)1; return; }
+            if (m.Msg == 0x21 /* WM_MOUSEACTIVATE */) { m.Result = (IntPtr)3 /* don't */; return; }
+            base.WndProc(ref m);
         }
     }
 
@@ -421,12 +680,9 @@ namespace IdleHide
         const int WS_CAPTION = 0xC00000, WS_THICKFRAME = 0x40000;
         const int WS_EX_TOPMOST = 0x8, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
 
-        static readonly List<IntPtr> minimized = new List<IntPtr>(); // front to back
-        static IntPtr foreground;
-
         // The windows a person would call open, front to back: what has a taskbar button and isn't
         // minimized. Leaves out overlays, the shell, and windows on other virtual desktops.
-        static List<IntPtr> Open()
+        public static List<IntPtr> Open()
         {
             var list = new List<IntPtr>();
             Native.EnumWindows((h, l) =>
@@ -474,26 +730,20 @@ namespace IdleHide
             return false;
         }
 
-        public static void Minimize()
+        public static void Minimize(List<IntPtr> windows)
         {
-            foreground = Native.GetForegroundWindow();
-            minimized.Clear();
-            minimized.AddRange(Open());
-            foreach (var h in minimized) Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
+            foreach (var h in windows) Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
         }
 
         // Puts back what Minimize took away, except windows that were closed or opened since.
-        public static void Restore(bool bringBack)
+        public static void Restore(List<IntPtr> minimized, IntPtr active)
         {
             var restored = new List<IntPtr>();
-            if (bringBack)
-                foreach (var h in minimized) if (Native.IsIconic(h)) restored.Add(h);
-            minimized.Clear();
+            foreach (var h in minimized) if (Native.IsIconic(h)) restored.Add(h);
             if (restored.Count == 0) return;
             for (int i = restored.Count - 1; i >= 0; i--) Native.ShowWindowAsync(restored[i], Native.SW_RESTORE); // back to front
 
             // Apps restore at their own pace, so put the order right once they have had a moment.
-            var active = foreground;
             int left = 3;
             var settle = new System.Windows.Forms.Timer { Interval = 150 };
             settle.Tick += (s, e) =>
@@ -524,7 +774,7 @@ namespace IdleHide
     static class TaskbarLook
     {
         static readonly Guid TapClsid = new Guid("7B0E6C0A-52C4-4C7E-9A53-1D1E1D6A11DE");
-        const string TapVersion = "v2";
+        const string TapVersion = "v3";
         const string Prefix = "Local\\IdleHide_" + TapVersion + "_";
         const int ErrorNotFound = unchecked((int)0x80070490);
         const int MaxTriesPerExplorer = 5;
@@ -533,6 +783,7 @@ namespace IdleHide
         static MemoryMappedViewAccessor view;
         static EventWaitHandle changed;
         static int background, icons;
+        static bool forSafety;          // only loaded to bring things back if we are ended; see Rescue in the DLL
 
         static uint explorerPid;        // explorer process the fields below are about
         static int tries;
@@ -543,14 +794,21 @@ namespace IdleHide
 
         public static string Status { get; private set; }
 
-        public static void Set(int backgroundTransparency, int iconTransparency)
+        // What is hidden right now, for the DLL to show again if we and the guard are both ended.
+        public static void SetHidden(bool taskbars, bool desktopIcons)
         {
+            if (view != null) view.Write(12, (taskbars ? 1 : 0) | (desktopIcons ? 2 : 0));
+        }
+
+        public static void Set(int backgroundTransparency, int iconTransparency, bool hidesShell)
+        {
+            forSafety = hidesShell;
             background = backgroundTransparency;
             icons = iconTransparency;
             if (view == null)
             {
-                map = MemoryMappedFile.CreateOrOpen(Prefix + "TaskbarState", 12);
-                view = map.CreateViewAccessor(0, 12);
+                map = MemoryMappedFile.CreateOrOpen(Prefix + "TaskbarState", 16);
+                view = map.CreateViewAccessor(0, 16);
                 changed = new EventWaitHandle(false, EventResetMode.AutoReset, Prefix + "TaskbarChanged");
             }
             view.Write(4, background);
@@ -563,7 +821,11 @@ namespace IdleHide
         // Called every second too, so a restarted explorer gets picked up again.
         public static void EnsureAttached()
         {
-            if (background == 0 && icons == 0) { Status = ""; return; } // nothing to do: stay out of explorer
+            if (background == 0 && icons == 0)
+            {
+                Status = "";
+                if (!forSafety) return; // nothing to do: stay out of explorer
+            }
             if (attaching) return;
 
             uint pid;
@@ -584,15 +846,16 @@ namespace IdleHide
                 Status = "";
                 return;
             }
-            if (quickRestarts >= 2) { Status = "Turned off: Explorer kept restarting."; return; }
+            bool visible = background != 0 || icons != 0; // else a failure is nothing to bother the user with
+            if (quickRestarts >= 2) { if (visible) Status = "Turned off: Explorer kept restarting."; return; }
             if (tries > 0 && now - lastTryTick < 5000) return;
             if (tries >= MaxTriesPerExplorer)
             {
-                Status = "Couldn't change the taskbar (error 0x" + lastResult.ToString("X8") + ").";
+                if (visible) Status = "Couldn't change the taskbar (error 0x" + lastResult.ToString("X8") + ").";
                 return;
             }
             string dll = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "IdleHideTap." + TapVersion + ".dll");
-            if (!File.Exists(dll)) { Status = Path.GetFileName(dll) + " is missing from the IdleHide folder."; return; }
+            if (!File.Exists(dll)) { if (visible) Status = Path.GetFileName(dll) + " is missing from the IdleHide folder."; return; }
 
             tries++;
             lastTryTick = now;
@@ -778,20 +1041,30 @@ namespace IdleHide
             }
         }
 
-        // At startup: undoes what a crash or power cut left behind.
-        public static void Recover()
+        public static bool IsOff { get { try { return Profile == Off; } catch { return false; } } }
+
+        // Undoes our Do Not Disturb if it is still on. The caller may know it is ours; otherwise the marker tells.
+        public static void Recover(bool isOurs)
         {
-            if (File.Exists(Marker)) TurnOff();
+            if (isOurs || File.Exists(Marker)) TurnOff();
         }
 
         static void TurnOff()
         {
-            try
+            // On a thread of its own, because COM refuses calls while Windows is announcing a shutdown to us.
+            var t = new Thread(() =>
             {
-                if (Profile == On) Profile = Off;
-                File.Delete(Marker);
-            }
-            catch { } // the marker stays, so the next start tries again
+                try
+                {
+                    if (Profile == On) Profile = Off;
+                    if (File.Exists(Marker)) File.Delete(Marker);
+                }
+                catch { } // the marker stays, so the next start tries again
+            });
+            t.SetApartmentState(ApartmentState.MTA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(3000);
         }
 
         // Whether Windows lets us read notifications; sets Status if not.
@@ -940,6 +1213,7 @@ namespace IdleHide
             popup = new NotePopup(note, more ? Math.Min(seconds, 3) : seconds);
             popup.FormClosed += (s, e) => popup = null;
             popup.Show();
+            CursorCover.Raise();
             // Some apps, such as Discord, play their own sound.
             if (!Audio.IsPlaying()) PlaySound("Notification.Default", IntPtr.Zero, 0x10000 /* alias */ | 2 /* no fallback */ | 1 /* async */);
         }
@@ -1702,7 +1976,7 @@ namespace IdleHide
         readonly RetroPage plainPart = new RetroPage(null), glassPart = new RetroPage(null); // of the taskbar page
         readonly RetroTabs tabs;
         readonly RetroButton close;
-        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideWindows, restoreWindows, startup;
+        readonly RetroCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, startup;
         readonly RetroSpinner minutes;
         readonly RetroSlider background, icons;
         readonly RetroOption plain, glass;
@@ -1736,20 +2010,21 @@ namespace IdleHide
             minutes = p.Put(new RetroSpinner("Minutes", s.TimeoutMinutes, 1, 1440), 116, 28, 58, 23);
             p.Label("minutes without input", 182, 31, 130, 18);
             p.Put(new RetroInfo("Never hides while:\n- sound is playing\n- the microphone or camera is in use\n- an app is fullscreen on any monitor"), 318, 33, 13, 13);
-            p.Frame("What to hide", 12, 80, 338, 134);
+            p.Frame("What to hide", 12, 80, 338, 156);
             hideIcons = p.Put(new RetroCheck("Desktop icons", s.HideIcons), 24, 94, 200, 18);
             hideTaskbar = p.Put(new RetroCheck("Taskbar", s.HideTaskbar), 24, 116, 200, 18);
             hideOverflow = p.Put(new RetroCheck("Hidden icon menu", s.HideOverflow), 24, 138, 300, 18);
-            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 160, 300, 18);
-            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 182, 280, 18);
-            p.Frame("Notifications while hidden", 12, 230, 338, 90);
-            notify[Notifications.Standard] = p.Put(new RetroOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 244, 250, 18);
-            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style", s.Notifications == Notifications.Own), 24, 266, 250, 18);
-            notify[Notifications.None] = p.Put(new RetroOption("No notifications", s.Notifications == Notifications.None), 24, 288, 120, 18);
-            p.Put(new RetroInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 291, 13, 13);
-            p.Put(new RetroButton("Preview", false), 280, 264, 60, 21).Click += (o, e) => Notifications.Preview();
-            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 339, 160, 18);
-            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 336, 88, 25);
+            hideCursor = p.Put(new RetroCheck("Mouse cursor", s.HideCursor), 24, 160, 300, 18);
+            hideWindows = p.Put(new RetroCheck("Open windows (minimizes them all)", s.HideWindows), 24, 182, 300, 18);
+            restoreWindows = p.Put(new RetroCheck("Bring them back when I return", s.RestoreWindows), 44, 204, 280, 18);
+            p.Frame("Notifications while hidden", 12, 252, 338, 90);
+            notify[Notifications.Standard] = p.Put(new RetroOption("Standard Windows notifications", s.Notifications == Notifications.Standard), 24, 266, 250, 18);
+            notify[Notifications.Own] = p.Put(new RetroOption("IdleHide style", s.Notifications == Notifications.Own), 24, 288, 250, 18);
+            notify[Notifications.None] = p.Put(new RetroOption("No notifications", s.Notifications == Notifications.None), 24, 310, 120, 18);
+            p.Put(new RetroInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 313, 13, 13);
+            p.Put(new RetroButton("Preview", false), 280, 286, 60, 21).Click += (o, e) => Notifications.Preview();
+            startup = p.Put(new RetroCheck("Start with Windows", Startup.IsEnabled()), 24, 361, 160, 18);
+            var hideNow = p.Put(new RetroButton("Hide now", false), 262, 358, 88, 25);
             hideNow.Click += (o, e) => app.HideSoon();
 
             // ---- Taskbar
@@ -1800,7 +2075,7 @@ namespace IdleHide
             tabs.Chosen += (o, e) => Fit();
             glass.CheckedChanged += (o, e) => Fit();
 
-            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideOverflow, hideWindows, restoreWindows, shine, ripple })
+            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, shine, ripple })
                 check.CheckedChanged += (o, e) => Apply();
             glass.CheckedChanged += (o, e) => Apply();
             foreach (var option in notify) option.CheckedChanged += (o, e) => { if (((RadioButton)o).Checked) Apply(); };
@@ -1841,7 +2116,7 @@ namespace IdleHide
             glassPart.Visible = glass.Checked;
             plainPart.Visible = !glass.Checked;
             taskbarPage.Frame("Background", 12, 80, 338, glass.Checked ? 288 : 64);
-            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : 373, y = 50 + height + 8;
+            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : 395, y = 50 + height + 8;
             idlePage.Bounds = taskbarPage.Bounds = new Rectangle(9, 50, 362, height);
             statusBox = new Rectangle(9, y, 276, 28);
             close.Bounds = new Rectangle(295, y + 1, 76, 26);
@@ -1912,6 +2187,7 @@ namespace IdleHide
             settings.HideIcons = hideIcons.Checked;
             settings.HideTaskbar = hideTaskbar.Checked;
             settings.HideOverflow = hideOverflow.Checked;
+            settings.HideCursor = hideCursor.Checked;
             settings.HideWindows = hideWindows.Checked;
             int mode = Array.FindIndex(notify, o => o.Checked);
             if (mode != settings.Notifications) Notifications.CheckAccess(mode);
@@ -1939,6 +2215,7 @@ namespace IdleHide
             string text = TaskbarLook.Status;
             if (string.IsNullOrEmpty(text)) text = GlassLook.Status;
             if (string.IsNullOrEmpty(text)) text = Notifications.Status;
+            if (string.IsNullOrEmpty(text)) text = Shell.Problem;
             bool bad = !string.IsNullOrEmpty(text);
             if (!bad) text = app.Status;
             if (text == status && bad == problem) return;
@@ -2061,6 +2338,7 @@ namespace IdleHide
 
         uint lastActivityTick = Native.GetTickCount(); // last input OR media activity
         uint inputAtHide;
+        volatile bool restoreSoon; // the PC was locked, put to sleep or the like
         uint hideNowAt; // tick when a "Hide now" should fire (0 = none)
         string lastBlocker = "";
 
@@ -2089,8 +2367,7 @@ namespace IdleHide
             UpdateTooltip();
             tray.Visible = true;
 
-            Shell.Recover();
-            Notifications.Recover();
+            HiddenState.Recover();
             Notifications.CheckAccess(settings.Notifications);
             ApplyTaskbar(settings);
 
@@ -2099,9 +2376,14 @@ namespace IdleHide
             slow.Start();
             fast.Start();
 
-            SystemEvents.SessionEnding += (s, e) => Shell.Show(false);
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => Shell.Show(false);
-            Application.ThreadException += (s, e) => Shell.Show(settings.RestoreWindows);
+            // Ending may still be cancelled, and other apps may ask about unsaved work, so bring everything back.
+            SystemEvents.SessionEnding += (s, e) => Shell.Show();
+            SystemEvents.SessionEnded += (s, e) => exitEvent.Set(); // also how installers ask us to close
+            SystemEvents.SessionSwitch += (s, e) => restoreSoon = true;
+            SystemEvents.PowerModeChanged += (s, e) => { if (e.Mode != PowerModes.StatusChange) restoreSoon = true; };
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => Shell.Show();
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Shell.Show();
+            Application.ThreadException += (s, e) => Shell.Show();
         }
 
         // Fast loop: restore instantly on any input; fire "Hide now".
@@ -2111,9 +2393,10 @@ namespace IdleHide
             if (showEvent.WaitOne(0)) ShowSettings();
             if (Shell.IsHidden)
             {
-                if (Native.LastInputTick() != inputAtHide) Restore();
+                if (Native.LastInputTick() != inputAtHide || restoreSoon || !Native.OnOurDesktop()) Restore();
                 return;
             }
+            restoreSoon = false;
             if (hideNowAt != 0 && unchecked((int)(Native.GetTickCount() - hideNowAt)) >= 0)
             {
                 hideNowAt = 0;
@@ -2128,6 +2411,7 @@ namespace IdleHide
             GlassLook.KeepRunning();
             if (GlassLook.Showing != glassWasShowing) ApplyTaskbar(settings);
             TaskbarLook.EnsureAttached();
+            if (Shell.IsHidden && !Shell.Guarded(inputAtHide)) Restore();
             if (Shell.IsHidden || !settings.Enabled) { UpdateTooltip(); return; }
 
             uint now = Native.GetTickCount();
@@ -2145,28 +2429,30 @@ namespace IdleHide
 
         static string Blocker()
         {
+            if (!Native.OnOurDesktop()) return "screen locked";
             if (Capture.InUse()) return "mic/camera in use";
             if (Audio.IsPlaying()) return "audio playing";
             if (AppWindows.AnyFullscreen()) return "fullscreen app";
             return null;
         }
 
-        bool NothingToHide { get { return !settings.HideIcons && !settings.HideTaskbar && !settings.HideOverflow && !settings.HideWindows
+        bool NothingToHide { get { return !settings.HideIcons && !settings.HideTaskbar && !settings.HideOverflow && !settings.HideCursor && !settings.HideWindows
             && settings.Notifications == Notifications.Standard; } }
 
         public void HideSoon() { hideNowAt = Native.GetTickCount() + 3000; }
 
         void DoHide()
         {
-            if (NothingToHide) return;
+            if (NothingToHide || !Native.OnOurDesktop()) return;
             inputAtHide = Native.LastInputTick();
-            Shell.Hide(settings);
+            restoreSoon = false;
+            if (!Shell.Hide(settings, inputAtHide)) lastActivityTick = Native.GetTickCount(); // try again later
             UpdateTooltip();
         }
 
         void Restore()
         {
-            Shell.Show(settings.RestoreWindows);
+            Shell.Show();
             lastActivityTick = Native.GetTickCount();
             UpdateTooltip();
         }
@@ -2184,7 +2470,7 @@ namespace IdleHide
         public static void ApplyTaskbar(Settings s)
         {
             GlassLook.Set(s.GlassOn, s.Glass);
-            TaskbarLook.Set(GlassLook.Showing ? 100 : s.TaskbarBackground, s.TaskbarIcons);
+            TaskbarLook.Set(GlassLook.Showing ? 100 : s.TaskbarBackground, s.TaskbarIcons, s.HideTaskbar || s.HideIcons);
         }
 
         void ShowSettings()
@@ -2228,7 +2514,7 @@ namespace IdleHide
         void ExitApp()
         {
             slow.Stop(); fast.Stop();
-            Shell.Show(settings.RestoreWindows);
+            Shell.Show();
             GlassLook.Set(false, settings.Glass);
             TaskbarLook.Reset();
             tray.Visible = false;

@@ -1,10 +1,10 @@
 @echo off
 rem Builds IdleHideTap.dll (needs the Visual Studio C++ build tools) and IdleHide.exe into the parent folder.
 rem Also builds IdleHideGlass.exe (src-glass) and the installer, dist\IdleHideSetup.exe (setup).
-rem Quit IdleHide first. "build.cmd exe" rebuilds only IdleHide.exe and the installer, "build.cmd glass" only IdleHideGlass.exe.
+rem Quit IdleHide first. "build.cmd exe" rebuilds only the C# parts (IdleHide.exe, IdleHideGuard.exe, the installer), "build.cmd glass" only IdleHideGlass.exe.
 rem explorer.exe keeps the DLL loaded: after changing it, bump the version (see IdleHideTap.cpp).
 setlocal
-set VER=v2
+set VER=v3
 set "VS="
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
@@ -36,11 +36,13 @@ set CSC="%FW%\csc.exe" /nologo /target:winexe /platform:x64 /r:"%MD%\Windows.UI.
 %CSC% /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
 start /wait "" IdleHide.exe --export-icon "%OBJ%\IdleHide.ico"
 %CSC% /win32icon:IdleHide.ico /out:IdleHide.exe "%OUT%\IdleHide.cs" || exit /b 1
+%CSC% /win32icon:IdleHide.ico /main:IdleHide.GuardProgram /out:IdleHideGuard.exe "%OUT%\src-guard\Guard.cs" "%OUT%\IdleHide.cs" || exit /b 1
+copy /y IdleHideGuard.exe "%OUT%\" >nul || exit /b 1
 copy /y IdleHide.ico "%OUT%\" >nul
 copy /y IdleHide.exe "%OUT%\" >nul || exit /b 1
 
 rem The installer, with everything above inside it.
 copy /b "%OUT%\LICENSE"+"%OUT%\THIRD-PARTY-NOTICES.txt" Licenses.txt >nul || exit /b 1
 if not exist "%OUT%\dist" mkdir "%OUT%\dist"
-%CSC% /win32icon:IdleHide.ico /main:IdleHide.SetupProgram /out:"%OUT%\dist\IdleHideSetup.exe" /resource:IdleHide.exe,file:IdleHide.exe /resource:"%OUT%\IdleHideGlass.exe",file:IdleHideGlass.exe /resource:"%OUT%\IdleHideTap.%VER%.dll",file:IdleHideTap.%VER%.dll /resource:Licenses.txt,file:Licenses.txt "%OUT%\setup\Setup.cs" "%OUT%\IdleHide.cs" || exit /b 1
+%CSC% /win32icon:IdleHide.ico /main:IdleHide.SetupProgram /out:"%OUT%\dist\IdleHideSetup.exe" /resource:IdleHide.exe,file:IdleHide.exe /resource:IdleHideGuard.exe,file:IdleHideGuard.exe /resource:"%OUT%\IdleHideGlass.exe",file:IdleHideGlass.exe /resource:"%OUT%\IdleHideTap.%VER%.dll",file:IdleHideTap.%VER%.dll /resource:Licenses.txt,file:Licenses.txt "%OUT%\setup\Setup.cs" "%OUT%\IdleHide.cs" || exit /b 1
 echo Built OK.

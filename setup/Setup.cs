@@ -134,7 +134,8 @@ namespace IdleHide
                 { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath() });
         }
 
-        // Asks IdleHide to exit, so that it puts back what it hid. Versions before 1.1 can't be asked.
+        // Asks IdleHide to exit, so that it puts back what it hid. Versions before 1.1 can't be asked. If it
+        // has to be ended instead, its guard puts things back; and we look ourselves, in case that fails too.
         static void StopApp()
         {
             EventWaitHandle exit;
@@ -142,17 +143,32 @@ namespace IdleHide
                 using (exit)
                 {
                     exit.Set();
-                    for (int i = 0; i < 50 && Running().Count > 0; i++) Thread.Sleep(100);
+                    Wait(AppNames);
                 }
-            foreach (var p in Running())
+            End(AppNames);
+            Wait(GuardName);
+            End(GuardName);
+            HiddenState.Recover();
+        }
+
+        static readonly string[] AppNames = { "IdleHide", "IdleHideGlass" }, GuardName = { "IdleHideGuard" };
+
+        static void Wait(string[] names)
+        {
+            for (int i = 0; i < 50 && Running(names).Count > 0; i++) Thread.Sleep(100);
+        }
+
+        static void End(string[] names)
+        {
+            foreach (var p in Running(names))
                 try { p.Kill(); p.WaitForExit(5000); } catch { } // ended by itself
         }
 
-        static List<Process> Running()
+        static List<Process> Running(string[] names)
         {
             var list = new List<Process>();
             int session = Process.GetCurrentProcess().SessionId;
-            foreach (var name in new[] { "IdleHide", "IdleHideGlass" })
+            foreach (var name in names)
                 foreach (var p in Process.GetProcessesByName(name)) if (p.SessionId == session) list.Add(p);
             return list;
         }
