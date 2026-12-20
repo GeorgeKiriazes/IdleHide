@@ -28,9 +28,9 @@ using Windows.UI.Notifications.Management;
 
 [assembly: AssemblyTitle("IdleHide")]
 [assembly: AssemblyProduct("IdleHide")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
-[assembly: AssemblyInformationalVersion("1.2.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyInformationalVersion("1.3.0")]
 
 namespace IdleHide
 {
@@ -47,6 +47,13 @@ namespace IdleHide
             if (args.Length == 2 && args[0] == "--export-icon")
             {
                 MoonIcon.WriteIco(args[1], true);
+                return;
+            }
+
+            // For scripts: IdleHide.exe --wake brings the screen back, and does nothing if IdleHide isn't running.
+            if (args.Length == 1 && args[0] == "--wake")
+            {
+                try { using (var ev = EventWaitHandle.OpenExisting(TrayApp.WakeEventName)) ev.Set(); } catch { }
                 return;
             }
 
@@ -85,6 +92,10 @@ namespace IdleHide
         public bool ModernStyle = false;
         public int Mode = Ui.Light;
         public int WindowColor = Ui.Default, AccentColor = Ui.Default; // else 0xRRGGBB
+        public bool WakeForDisplay = false;            // when an app asks Windows to keep the display on
+        public bool WakeForApps = false;               // when one of these starts
+        public string[] WakeApps = new string[0];      // process names
+        public int[] ShapeBefore = null;               // tint, rounding and gap from before a preset that sets them
         public readonly int[] Glass = (int[])GlassLook.Presets[0].Values.Clone(); // see GlassLook
 
         public static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IdleHide"); } }
@@ -115,6 +126,17 @@ namespace IdleHide
                     else if (k == "taskbarbackgroundtransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarBackground = n;
                     else if (k == "taskbaricontransparency" && int.TryParse(v, out n) && n >= 0 && n <= 100) s.TaskbarIcons = n;
                     else if (k == "glass") s.GlassOn = v == "1";
+                    else if (k == "wakefordisplay") s.WakeForDisplay = v == "1";
+                    else if (k == "wakeforapps") s.WakeForApps = v == "1";
+                    else if (k == "wakeapps") s.WakeApps = v.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+                    else if (k == "glassshapebefore")
+                    {
+                        var parts = v.Split(',');
+                        var shape = new int[GlassLook.Shape.Length];
+                        bool good = parts.Length == shape.Length;
+                        for (int j = 0; good && j < shape.Length; j++) good = int.TryParse(parts[j], out shape[j]) && shape[j] >= 0 && shape[j] <= 100;
+                        if (good) s.ShapeBefore = shape;
+                    }
                     else if (k == "modernstyle") s.ModernStyle = v == "1";
                     else if (k == "mode" && int.TryParse(v, out n) && n >= 0 && n <= 2) s.Mode = n;
                     else if (k == "windowcolor" && int.TryParse(v, out n) && n >= -1 && n <= 0xFFFFFF) s.WindowColor = n;
@@ -153,6 +175,10 @@ namespace IdleHide
                     "windowcolor=" + WindowColor,
                     "accentcolor=" + AccentColor
                 };
+                lines.Add("wakefordisplay=" + (WakeForDisplay ? "1" : "0"));
+                lines.Add("wakeforapps=" + (WakeForApps ? "1" : "0"));
+                lines.Add("wakeapps=" + string.Join("|", WakeApps));
+                if (ShapeBefore != null) lines.Add("glassshapebefore=" + string.Join(",", ShapeBefore));
                 for (int i = 0; i < Glass.Length; i++) lines.Add(GlassLook.Keys[i] + "=" + Glass[i]);
                 File.WriteAllLines(FilePath, lines);
             }
@@ -743,6 +769,18 @@ namespace IdleHide
             return false;
         }
 
+        // The programs that have a window, minimized or not, by process name.
+        public static List<string> Names()
+        {
+            string[] system = { "IdleHide", "explorer", "ApplicationFrameHost", "TextInputHost", "SystemSettings", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost" };
+            var names = new List<string>();
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+                using (p)
+                    try { if (p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle != "" && Array.IndexOf(system, p.ProcessName) < 0) names.Add(p.ProcessName); }
+                    catch { } // just ended
+            return names;
+        }
+
         public static void Minimize(List<IntPtr> windows)
         {
             foreach (var h in windows) Native.ShowWindowAsync(h, Native.SW_SHOWMINNOACTIVE);
@@ -917,7 +955,11 @@ namespace IdleHide
             public bool Shape;  // also sets the tint, rounding and gap
         }
 
-        // liquidGL's own presets, converted to 0-100. They leave the tint, rounding, gap and ripple alone.
+        // What only a preset with Shape sets.
+        public static readonly int[] Shape = { Tint, Rounding, Gap };
+
+        // liquidGL's own presets, converted to 0-100. They leave the tint, rounding, gap and ripple alone, or put them
+        // back to what they were before "Pill".
         // "Pill" is our own: a clearer, floating bar.
         public static readonly Preset[] Presets = {
             new Preset { Name = "Default", Values = new[] { 0, 26, 42, 25, 0, 0, 0x008080, 0, 0, 1, 0 } },
@@ -1466,7 +1508,7 @@ namespace IdleHide
         readonly UiPage plainPart = new UiPage(null), glassPart = new UiPage(null); // of the taskbar page
         readonly UiTabs tabs;
         readonly UiButton close;
-        readonly UiCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, startup;
+        readonly UiCheck enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, startup, wakeForDisplay, wakeForApps;
         readonly UiSpinner minutes;
         readonly UiSlider background, icons;
         readonly UiOption plain, glass;
@@ -1517,8 +1559,21 @@ namespace IdleHide
             notify[Notifications.None] = p.Put(new UiOption("No notifications", s.Notifications == Notifications.None), 24, 310, 120, 18);
             p.Put(new UiInfo("You still find them in the notification centre afterwards.\nAlarms always show."), 146, 313, 13, 13);
             p.Put(new UiButton("Preview", false), 280, 286, 60, 21).Click += (o, e) => Notifications.Preview();
-            startup = p.Put(new UiCheck("Start with Windows", Startup.IsEnabled()), 24, 361, 160, 18);
-            var hideNow = p.Put(new UiButton("Hide now", false), 262, 358, 88, 25);
+            p.Group("Wake without input", 12, 358, 338, 68);
+            wakeForDisplay = p.Put(new UiCheck("Wake for apps that keep the screen on", s.WakeForDisplay), 24, 372, 250, 18);
+            p.Put(new UiInfo("Apps that ask Windows to keep the display on, such as video players and remote desktop."), 318, 374, 13, 13);
+            wakeForApps = p.Put(new UiCheck("Also wake for these apps", s.WakeForApps), 24, 394, 200, 18);
+            p.Put(new UiButton("Choose...", false), 270, 392, 70, 21).Click += (o, e) =>
+            {
+                using (var d = new AppsForm(settings.WakeApps))
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    settings.WakeApps = d.Chosen;
+                    Apply();
+                }
+            };
+            startup = p.Put(new UiCheck("Start with Windows", Startup.IsEnabled()), 24, 445, 160, 18);
+            var hideNow = p.Put(new UiButton("Hide now", false), 262, 442, 88, 25);
             hideNow.Click += (o, e) => app.HideSoon();
 
             // ---- Taskbar
@@ -1585,7 +1640,7 @@ namespace IdleHide
             tabs.Chosen += (o, e) => Fit();
             glass.CheckedChanged += (o, e) => Fit();
 
-            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, shine, ripple })
+            foreach (var check in new[] { enabled, hideIcons, hideTaskbar, hideOverflow, hideCursor, hideWindows, restoreWindows, shine, ripple, wakeForDisplay, wakeForApps })
                 check.CheckedChanged += (o, e) => Apply();
             glass.CheckedChanged += (o, e) => Apply();
             foreach (var option in notify) option.CheckedChanged += (o, e) => { if (((RadioButton)o).Checked) Apply(); };
@@ -1708,7 +1763,7 @@ namespace IdleHide
             glassPart.Visible = glass.Checked;
             plainPart.Visible = !glass.Checked;
             taskbarPage.Group("Background", 12, 80, 338, glass.Checked ? 288 : 64);
-            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : tabs.Page == lookPage ? 270 : 395, y = 50 + height + 8;
+            int height = tall ? 380 : tabs.Page == taskbarPage ? 245 : tabs.Page == lookPage ? 270 : 479, y = 50 + height + 8;
             idlePage.Bounds = taskbarPage.Bounds = lookPage.Bounds = new Rectangle(9, 50, 362, height);
             statusBox = new Rectangle(9, y, 276, 28);
             close.Bounds = new Rectangle(295, y + 1, 76, 26);
@@ -1723,13 +1778,9 @@ namespace IdleHide
         // Lets the title bar drag the window.
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0xA3 /* WM_NCLBUTTONDBLCLK */) return; // no maximizing
+            if (Ui.IsTitleDoubleClick(m)) return; // no maximizing
             base.WndProc(ref m);
-            if (m.Msg == 0x84 /* WM_NCHITTEST */ && (int)m.Result == 1 /* HTCLIENT */)
-            {
-                var pt = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
-                if (pt.Y >= 0 && pt.Y < 21) m.Result = (IntPtr)2; // HTCAPTION
-            }
+            Ui.DragByTitle(this, ref m);
         }
 
         void AddGlassSlider(int option, string name, int row)
@@ -1744,11 +1795,29 @@ namespace IdleHide
         void UsePreset(GlassLook.Preset preset)
         {
             loading = true;
-            for (int i = 0; i < GlassLook.Count; i++)
-                if (glassSliders[i] != null && (i <= GlassLook.Fringe || preset.Shape)) glassSliders[i].Value = preset.Values[i];
+            for (int i = 0; i <= GlassLook.Fringe; i++) glassSliders[i].Value = preset.Values[i];
+            if (preset.Shape)
+            {
+                if (settings.ShapeBefore == null) settings.ShapeBefore = IsShapeOf(preset) ? new int[GlassLook.Shape.Length] : Array.ConvertAll(GlassLook.Shape, i => glassSliders[i].Value);
+                SetShape(Array.ConvertAll(GlassLook.Shape, i => preset.Values[i]));
+            }
+            else
+            {
+                // Versions before 1.3 didn't remember the shape, so there it goes back to a plain bar.
+                if (settings.ShapeBefore == null && Array.Exists(GlassLook.Presets, x => x.Shape && IsShapeOf(x))) settings.ShapeBefore = new int[GlassLook.Shape.Length];
+                if (settings.ShapeBefore != null) SetShape(settings.ShapeBefore);
+                settings.ShapeBefore = null;
+            }
             shine.Checked = preset.Values[GlassLook.Shine] != 0;
             loading = false;
             Apply();
+        }
+
+        bool IsShapeOf(GlassLook.Preset preset) { return Array.TrueForAll(GlassLook.Shape, i => glassSliders[i].Value == preset.Values[i]); }
+
+        void SetShape(int[] values)
+        {
+            for (int i = 0; i < values.Length; i++) glassSliders[GlassLook.Shape[i]].Value = values[i];
         }
 
         void PickTint()
@@ -1786,6 +1855,8 @@ namespace IdleHide
             if (mode != settings.Notifications) Notifications.CheckAccess(mode);
             settings.Notifications = mode;
             settings.RestoreWindows = restoreWindows.Checked;
+            settings.WakeForDisplay = wakeForDisplay.Checked;
+            settings.WakeForApps = wakeForApps.Checked;
             settings.TaskbarBackground = background.Value;
             settings.TaskbarIcons = icons.Value;
             settings.GlassOn = glass.Checked;
@@ -1815,6 +1886,83 @@ namespace IdleHide
             status = text;
             problem = bad;
             Invalidate(statusBox);
+        }
+    }
+
+    // Chooses among the apps that have a window right now, the ones chosen before, and any other program.
+    class AppsForm : Form
+    {
+        readonly CheckedListBox list = new CheckedListBox { BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+        readonly Bitmap moon = MoonIcon.Render(16, true);
+        static readonly Rectangle Frame = new Rectangle(12, 34, 276, 196);
+
+        public string[] Chosen
+        {
+            get
+            {
+                var names = new List<string>();
+                foreach (string name in list.CheckedItems) names.Add(name);
+                return names.ToArray();
+            }
+        }
+
+        public AppsForm(string[] chosen)
+        {
+            Text = "Choose apps";
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            ClientSize = new Size(300, 274);
+            BackColor = Ui.Face;
+            DoubleBuffered = true;
+
+            list.AccessibleName = "Apps";
+            list.BackColor = Ui.Field;
+            list.ForeColor = Ui.FieldText;
+            list.Font = new Font(Ui.Modern ? "Segoe UI" : "Microsoft Sans Serif", Ui.Modern ? 12 : 11, GraphicsUnit.Pixel);
+            list.Bounds = Rectangle.Inflate(Frame, -4, -4);
+            var names = new SortedSet<string>(AppWindows.Names(), StringComparer.OrdinalIgnoreCase);
+            names.UnionWith(chosen);
+            foreach (var name in names) list.Items.Add(name, Array.Exists(chosen, c => c.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+            var other = new UiButton("Other", false) { Bounds = new Rectangle(12, 238, 70, 25) };
+            var ok = new UiButton("OK", false) { Bounds = new Rectangle(132, 238, 74, 25), DialogResult = DialogResult.OK };
+            var cancel = new UiButton("Cancel", false) { Bounds = new Rectangle(214, 238, 74, 25), DialogResult = DialogResult.Cancel };
+            var closeBox = new UiButton("", true) { DialogResult = DialogResult.Cancel };
+            other.Click += (s, e) =>
+            {
+                using (var d = new OpenFileDialog { Filter = "Programs|*.exe" })
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    string name = Path.GetFileNameWithoutExtension(d.FileName);
+                    int at = list.FindStringExact(name);
+                    if (at < 0) at = list.Items.Add(name);
+                    list.SetItemChecked(at, true);
+                    list.SelectedIndex = at;
+                }
+            };
+            Controls.AddRange(new Control[] { list, other, ok, cancel, closeBox });
+            closeBox.Place(300);
+            AcceptButton = ok;
+            CancelButton = cancel;
+            Disposed += (s, e) => { moon.Dispose(); list.Font.Dispose(); };
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Ui.Dress(this); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Ui.Window(e.Graphics, ClientSize, moon, Text, true);
+            if (Ui.Modern) Ui.Pill(e.Graphics, Frame, 4, Ui.Field, Ui.Line);
+            else { Ui.Fill(e.Graphics, Ui.Field, Frame); Ui.Sunken(e.Graphics, Frame); }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (Ui.IsTitleDoubleClick(m)) return;
+            base.WndProc(ref m);
+            Ui.DragByTitle(this, ref m);
         }
     }
 
@@ -1925,10 +2073,10 @@ namespace IdleHide
         static bool working;
         static uint checkedAt;
 
-        public static bool IsWorking()
+        public static bool IsWorking(bool fresh = false)
         {
             uint now = Native.GetTickCount();
-            if (checkedAt != 0 && now - checkedAt < 5000) return working;
+            if (!fresh && checkedAt != 0 && now - checkedAt < 5000) return working;
             checkedAt = now;
             return working = Check();
         }
@@ -1966,6 +2114,63 @@ namespace IdleHide
         }
     }
 
+    // ---------------------------------------------------------------- waking without input
+    // Only something that starts while the screen is hidden brings it back. What was already going on then doesn't,
+    // or "Hide now" would undo itself.
+    static class Wake
+    {
+        [DllImport("powrprof.dll")]
+        static extern uint CallNtPowerInformation(int level, IntPtr input, int inputSize, out uint output, int outputSize);
+
+        static bool claude, display;
+        static HashSet<string> apps;
+        static uint appsAt;
+
+        // An app has asked Windows to keep the display on ("powercfg /requests" shows which).
+        public static bool DisplayKeptOn()
+        {
+            uint state;
+            return CallNtPowerInformation(16 /* SystemExecutionState */, IntPtr.Zero, 0, out state, 4) == 0 && (state & 2 /* ES_DISPLAY_REQUIRED */) != 0;
+        }
+
+        // Call right before hiding.
+        public static void Begin(Settings s)
+        {
+            claude = ClaudeCode.IsWorking(true);
+            display = DisplayKeptOn();
+            apps = Running(s);
+            appsAt = Native.GetTickCount();
+        }
+
+        public static bool IsNeeded(Settings s)
+        {
+            bool claudeBefore = claude, displayBefore = display;
+            claude = ClaudeCode.IsWorking();
+            display = DisplayKeptOn();
+            bool needed = (claude && !claudeBefore) || (s.WakeForDisplay && display && !displayBefore);
+            if (s.WakeForApps && s.WakeApps.Length > 0 && Native.GetTickCount() - appsAt >= 2000)
+            {
+                var before = apps;
+                apps = Running(s);
+                appsAt = Native.GetTickCount();
+                if (!apps.IsSubsetOf(before)) needed = true;
+            }
+            return needed;
+        }
+
+        // Which of the chosen apps run now.
+        static HashSet<string> Running(Settings s)
+        {
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!s.WakeForApps || s.WakeApps.Length == 0) return found;
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+                using (p)
+                    try { if (Array.Exists(s.WakeApps, a => a.Equals(p.ProcessName, StringComparison.OrdinalIgnoreCase))) found.Add(p.ProcessName); }
+                    catch { } // just ended
+            return found;
+        }
+    }
+
     // ---------------------------------------------------------------- tray app
     class TrayApp : ApplicationContext
     {
@@ -1974,6 +2179,8 @@ namespace IdleHide
         // Set by the installer, so that we put everything back before we go.
         public const string ExitEventName = "Local\\IdleHide_Exit";
         readonly EventWaitHandle exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
+        public const string WakeEventName = "Local\\IdleHide_Wake";
+        readonly EventWaitHandle wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
         SettingsForm settingsForm;
         public static bool Tidy; // a window was closed: give its memory back
 
@@ -2047,6 +2254,11 @@ namespace IdleHide
         {
             if (exitEvent.WaitOne(0)) { ExitApp(); return; }
             if (showEvent.WaitOne(0)) ShowSettings();
+            if (wakeEvent.WaitOne(0))
+            {
+                if (Shell.IsHidden) Restore();
+                lastActivityTick = Native.GetTickCount();
+            }
             if (Shell.IsHidden)
             {
                 if (Native.LastInputTick() != inputAtHide || restoreSoon || !Native.OnOurDesktop()) Restore();
@@ -2068,14 +2280,14 @@ namespace IdleHide
             GlassLook.KeepRunning();
             if (GlassLook.Showing != glassWasShowing) ApplyTaskbar(settings);
             TaskbarLook.EnsureAttached();
-            if (Shell.IsHidden && !Shell.Guarded(inputAtHide)) Restore();
+            if (Shell.IsHidden && (!Shell.Guarded(inputAtHide) || Wake.IsNeeded(settings))) Restore();
             if (Shell.IsHidden || !settings.Enabled) { UpdateTooltip(); return; }
 
             uint now = Native.GetTickCount();
             uint lastInput = Native.LastInputTick();
             if (unchecked((int)(lastInput - lastActivityTick)) > 0) lastActivityTick = lastInput;
 
-            string blocker = Blocker();
+            string blocker = Blocker(settings);
             lastBlocker = blocker;
             if (blocker != null) lastActivityTick = now;
 
@@ -2084,12 +2296,13 @@ namespace IdleHide
             UpdateTooltip();
         }
 
-        static string Blocker()
+        static string Blocker(Settings settings)
         {
             if (!Native.OnOurDesktop()) return "screen locked";
             if (Capture.InUse()) return "mic/camera in use";
             if (Audio.IsPlaying()) return "audio playing";
             if (AppWindows.AnyFullscreen()) return "fullscreen app";
+            if (settings.WakeForDisplay && Wake.DisplayKeptOn()) return "an app keeps the screen on";
             if (ClaudeCode.IsWorking()) return ""; // counts as activity, without a reason in the status
             return null;
         }
@@ -2104,6 +2317,7 @@ namespace IdleHide
             if (NothingToHide || !Native.OnOurDesktop()) return;
             inputAtHide = Native.LastInputTick();
             restoreSoon = false;
+            Wake.Begin(settings);
             if (!Shell.Hide(settings, inputAtHide)) lastActivityTick = Native.GetTickCount(); // try again later
             UpdateTooltip();
         }

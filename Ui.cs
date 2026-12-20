@@ -301,6 +301,16 @@ namespace IdleHide
             catch { }
         }
 
+        // For windows that draw their own title bar, in WndProc: lets it drag the window.
+        public static bool IsTitleDoubleClick(Message m) { return m.Msg == 0xA3; /* WM_NCLBUTTONDBLCLK */ }
+
+        public static void DragByTitle(Form f, ref Message m)
+        {
+            if (m.Msg != 0x84 /* WM_NCHITTEST */ || (int)m.Result != 1 /* HTCLIENT */) return;
+            int y = f.PointToClient(new Point(unchecked((int)m.LParam.ToInt64()))).Y;
+            if (y >= 0 && y < 21) m.Result = (IntPtr)2; // HTCAPTION
+        }
+
         // After the theme changed.
         public static void Refresh(Control c)
         {

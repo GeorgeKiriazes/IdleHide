@@ -67,6 +67,16 @@ You should never be left with an empty screen, so a second small program, `IdleH
 
 IdleHide hides nothing if the guard can't start.
 
+### Waking without input
+Touching the mouse or keyboard always brings everything back. These can do it too, and are off until you tick them:
+
+| Option | What it does |
+| --- | --- |
+| Wake for apps that keep the screen on | Wakes when an app asks Windows to keep the display on, such as a video player or remote desktop, and doesn't hide while it does |
+| Also wake for these apps | Wakes when one of the apps you choose starts |
+
+Scripts can bring everything back with `IdleHide.exe --wake`. It does nothing if IdleHide isn't running.
+
 ### Notifications while hidden
 | Choice | What happens |
 | --- | --- |
@@ -110,6 +120,8 @@ On the **Taskbar** page, choose **Liquid glass** as the background, then pick a 
 | Round corners, Gap around | Turn the bar into a floating pill |
 | Shine | Soft highlights and a lit rim |
 | Ripple with mouse | The glass is dragged along by the pointer and springs back |
+
+Pill also sets the tint, corners and gap. Choosing another preset puts those back to what they were before.
 
 **Windows behind the taskbar are not shown in the glass.** It refracts a live picture of the desktop only: the wallpaper and
 the desktop icons. A picture of the whole screen would include the taskbar and the glass itself, which would then be reflected

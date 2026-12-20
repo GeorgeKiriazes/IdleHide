@@ -274,10 +274,9 @@ namespace IdleHide
         // Lets the title bar drag the window.
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0xA3 /* WM_NCLBUTTONDBLCLK */) return;
+            if (Ui.IsTitleDoubleClick(m)) return; // no maximizing
             base.WndProc(ref m);
-            if (m.Msg == 0x84 /* WM_NCHITTEST */ && (int)m.Result == 1 /* HTCLIENT */
-                && PointToClient(new Point(unchecked((int)m.LParam.ToInt64()))).Y < 21) m.Result = (IntPtr)2; // HTCAPTION
+            Ui.DragByTitle(this, ref m);
         }
     }
 }
