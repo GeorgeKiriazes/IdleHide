@@ -3,6 +3,7 @@ rem Builds IdleHideTap.dll (needs the Visual Studio C++ build tools) and IdleHid
 rem Also builds IdleHideGlass.exe (src-glass) and the installer, dist\IdleHideSetup.exe (setup).
 rem Quit IdleHide first. "build.cmd exe" rebuilds only the C# parts (IdleHide.exe, IdleHideGuard.exe, the installer), "build.cmd glass" only IdleHideGlass.exe.
 rem explorer.exe keeps the DLL loaded: after changing it, bump the version (see IdleHideTap.cpp).
+rem WINRT_NO_SOURCE_LOCATION keeps the paths of the build machine out of the files.
 setlocal
 set VER=v3
 set "VS="
@@ -18,13 +19,13 @@ cd /d "%OBJ%"
 
 if "%1"=="exe" goto exe
 if "%1"=="glass" goto glass
-cl /nologo /std:c++20 /EHsc /O2 /MT /W3 /DUNICODE /D_UNICODE "%SRC%IdleHideTap.cpp" /LD /Fe:IdleHideTap.dll /link /DEF:"%SRC%exports.def" windowsapp.lib ole32.lib user32.lib || exit /b 1
+cl /nologo /std:c++20 /EHsc /O2 /MT /W3 /DUNICODE /D_UNICODE /DWINRT_NO_SOURCE_LOCATION "%SRC%IdleHideTap.cpp" /LD /Fe:IdleHideTap.dll /link /DEF:"%SRC%exports.def" windowsapp.lib ole32.lib user32.lib || exit /b 1
 rem Clears out older versions; any that explorer still has loaded stay until a later build.
 del "%OUT%\IdleHideTap*.dll" 2>nul
 copy /y IdleHideTap.dll "%OUT%\IdleHideTap.%VER%.dll" || (echo DLL is in use: bump the version. & exit /b 1)
 
 :glass
-cl /nologo /std:c++20 /EHsc /O2 /MT /W3 /DUNICODE /D_UNICODE "%SRC%..\src-glass\IdleHideGlass.cpp" /Fe:IdleHideGlass.exe /link /SUBSYSTEM:WINDOWS windowsapp.lib d3d11.lib dxgi.lib dcomp.lib d3dcompiler.lib user32.lib ole32.lib || exit /b 1
+cl /nologo /std:c++20 /EHsc /O2 /MT /W3 /DUNICODE /D_UNICODE /DWINRT_NO_SOURCE_LOCATION "%SRC%..\src-glass\IdleHideGlass.cpp" /Fe:IdleHideGlass.exe /link /SUBSYSTEM:WINDOWS windowsapp.lib d3d11.lib dxgi.lib dcomp.lib d3dcompiler.lib user32.lib ole32.lib || exit /b 1
 copy /y IdleHideGlass.exe "%OUT%\" >nul || exit /b 1
 if "%1"=="glass" echo Built OK.& exit /b 0
 

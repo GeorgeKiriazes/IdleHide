@@ -28,9 +28,9 @@ using Windows.UI.Notifications.Management;
 
 [assembly: AssemblyTitle("IdleHide")]
 [assembly: AssemblyProduct("IdleHide")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyInformationalVersion("1.3.1")]
 
 namespace IdleHide
 {
@@ -446,6 +446,34 @@ namespace IdleHide
             if (h != IntPtr.Zero && !Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_SHOWNA);
         }
 
+        // Waits until Explorer has hidden the window, but not for long, so that a hanging Explorer can't make us hang.
+        // Returns false if it didn't answer in time.
+        static bool HideAndWait(IntPtr h, int ms)
+        {
+            return System.Threading.Tasks.Task.Run(() => Native.ShowWindow(h, Native.SW_HIDE)).Wait(ms);
+        }
+
+        // Hiding the main taskbar makes Explorer show the ones on the other monitors again, so they are hidden
+        // only after it is done with the main one.
+        static void HideTaskbars(List<IntPtr> bars)
+        {
+            bool answers = true;
+            foreach (var h in bars)
+            {
+                if (answers) answers = HideAndWait(h, 1000);
+                else Native.ShowWindowAsync(h, Native.SW_HIDE);
+            }
+        }
+
+        // Asked once a second while hidden: Explorer can show taskbars again, for example when it restarts or a
+        // monitor is connected.
+        public static void KeepHidden()
+        {
+            if (!IsHidden || !state.Taskbars) return;
+            foreach (var h in Taskbars())
+                if (Native.IsWindowVisible(h)) Native.ShowWindowAsync(h, Native.SW_HIDE);
+        }
+
         public static bool IsHidden { get; private set; }
         public static string Problem { get; private set; } // why the last Hide did nothing
         static HiddenState state;
@@ -476,7 +504,7 @@ namespace IdleHide
                 Notifications.Begin(s.Notifications);
                 AppWindows.Minimize(windows);
                 if (s.HideOverflow) CloseOverflow();
-                foreach (var h in bars) Native.ShowWindowAsync(h, Native.SW_HIDE);
+                HideTaskbars(bars); // the main taskbar comes first in the list
                 if (icons != IntPtr.Zero) Native.ShowWindowAsync(icons, Native.SW_HIDE);
                 if (s.HideCursor) CursorCover.Cover();
             }
@@ -2281,6 +2309,7 @@ namespace IdleHide
             if (GlassLook.Showing != glassWasShowing) ApplyTaskbar(settings);
             TaskbarLook.EnsureAttached();
             if (Shell.IsHidden && (!Shell.Guarded(inputAtHide) || Wake.IsNeeded(settings))) Restore();
+            Shell.KeepHidden();
             if (Shell.IsHidden || !settings.Enabled) { UpdateTooltip(); return; }
 
             uint now = Native.GetTickCount();
